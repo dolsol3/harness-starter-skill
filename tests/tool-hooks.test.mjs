@@ -201,3 +201,73 @@ test('the checker is installed for the workbuddy hook alone, and in a subfolder 
   assert.match(out, /\[건너뜀\] \.codex\/hooks\.json/, out);
   assert.match(out, /\[건너뜀\] \.agents\/hooks\.json/, out);
 });
+
+// 두 도구 모두 hook_event_name은 Stop이다. turn_id는 Codex 전용 공식 필드다.
+const stopInput = (dir, active = false) => ({
+  session_id: 's', cwd: dir, hook_event_name: 'Stop', stop_hook_active: active, last_assistant_message: '끝',
+});
+const codexStopInput = (dir, active = false) => ({
+  ...stopInput(dir, active), turn_id: 'turn-1', model: 'gpt-6.1-sol', permission_mode: 'default', transcript_path: null,
+});
+
+function stop(dir, input) {
+  const result = spawnSync(process.execPath, [path.join(dir, 'harness/stop.mjs')], { cwd: dir, input: JSON.stringify(input), encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  return result.stdout;
+}
+
+test('Stop keeps Claude context and gives Codex only decision and reason', t => {
+  for (const codex of [false, true]) {
+    const dir = project(t);
+    const input = codex ? codexStopInput(dir) : stopInput(dir);
+    assert.equal(stop(dir, input), '', 'no work needs no continuation');
+    startTask(dir);
+    const reason = '진행중 작업: T-1. 멈추기 전에 왜 멈추는지 짧게 설명한다(끝났는지, 질문을 기다리는지, 막혔는지).';
+    const output = JSON.parse(stop(dir, input));
+    if (codex) assert.deepEqual(output, { decision: 'block', reason });
+    else assert.deepEqual(output, { hookSpecificOutput: { hookEventName: 'Stop', additionalContext: reason } });
+    assert.equal(stop(dir, input), '', 'unchanged tasks do not repeat the continuation');
+  }
+});
+
+test('Codex stop_hook_active blocks changed tasks only; Claude keeps its behavior', t => {
+  const dir = project(t);
+  startTask(dir);
+  assert.equal(JSON.parse(stop(dir, codexStopInput(dir, true))).decision, 'block');
+  assert.equal(stop(dir, codexStopInput(dir, true)), '');
+  ok(dir, '추가', '다음 일', '--영역', 'other', '--확인방법', 'npm test');
+  const output = JSON.parse(stop(dir, codexStopInput(dir, true)));
+  assert.equal(output.decision, 'block');
+  assert.match(output.reason, /T-2/);
+  assert.equal(stop(dir, codexStopInput(dir, true)), '');
+  const claude = project(t);
+  startTask(claude);
+  assert.match(JSON.parse(stop(claude, stopInput(claude, true))).hookSpecificOutput.additionalContext, /T-1/);
+});
+
+for (const upgrade of [false, true]) {
+  test(`Codex Stop installs once and preserves user hooks (${upgrade ? 'upgrade' : 'new'})`, t => {
+    const dir = gitDir(t);
+    if (upgrade) install(dir, '--apply', '--without=codex-hook');
+    const userHook = { hooks: [{ type: 'command', command: 'echo user hook' }] };
+    const hooks = { Stop: [userHook], PreToolUse: [userHook], PostToolUse: [userHook], SessionStart: [userHook] };
+    fs.mkdirSync(path.join(dir, '.codex'));
+    const file = path.join(dir, '.codex/hooks.json');
+    fs.writeFileSync(file, JSON.stringify({ custom: 'keep', hooks }));
+    const args = upgrade ? ['--apply', '--upgrade'] : ['--apply'];
+    assert.match(install(dir, ...args.filter(arg => arg !== '--apply')), /\[고침\] \.codex\/hooks.json/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { custom: 'keep', hooks }, 'preview does not write');
+    install(dir, ...args);
+    const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(installed.custom, 'keep');
+    assert.deepEqual(installed.hooks.Stop, [userHook, { hooks: [{ type: 'command', command: 'node harness/stop.mjs' }] }]);
+    for (const event of ['PreToolUse', 'PostToolUse', 'SessionStart']) assert.deepEqual(installed.hooks[event][0], userHook);
+    assert.ok(fs.existsSync(path.join(dir, 'harness/stop.mjs')));
+    install(dir, ...args);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), installed, 'repeated install adds no hooks');
+    const plain = gitDir(t);
+    install(plain, ...args, '--without=backlog');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(plain, '.codex/hooks.json'), 'utf8')).hooks.Stop, undefined);
+  });
+}

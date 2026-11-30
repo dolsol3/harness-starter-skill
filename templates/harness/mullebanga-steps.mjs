@@ -76,6 +76,9 @@ export function backlog(root, ...args) {
   return { ok: done.status === 0, out: done.stdout.trim(), err: done.stderr.trim() };
 }
 
+// 답을 기다리는 질문 줄: 번호 바로 뒤 상태 칸이 [대기]다. 제목 속 [대기]는 아니다(번갈아 보기 gemini 재현).
+export const WAITING_LINE = /^(?:질문: )?\S+ \[대기\] /;
+
 // 보기의 상태 줄과 '맡길곳 · 배정' 줄, 반려 줄 유무, 답을 기다리는 질문([대기]) 줄. 질문 줄은 문서 구분 줄 앞에 있어 그 앞까지만 읽는다.
 // 구분 줄이 없는데 줄 제한(출력줄수)이 잘랐으면 질문 줄을 다 못 읽었으니 오류로 돌려준다.
 export function taskInfo(root, id) {
@@ -87,13 +90,16 @@ export function taskInfo(root, id) {
     return { error: '보기 출력이 줄 제한(일감목록.출력줄수)에 잘려 작업 칸과 질문 줄을 다 읽지 못했다' };
   }
   const head = (cut < 0 ? lines : lines.slice(0, cut)).join('\n');
-  const waiting = head.split('\n').filter(line => line.startsWith('질문: ') && line.includes(' [대기] '));
+  const waiting = head.split('\n').filter(line => line.startsWith('질문: ') && WAITING_LINE.test(line));
+  // 확인방법은 여러 줄일 수 있어 보기의 다음 작업 칸 전까지 읽는다.
+  const check = /(?:^|\n)확인방법: ([\s\S]*?)(?=\n(?:원인|방향|보류|보류구분|보류시각|맡길곳 · 배정|모델|깊이|커밋|증거|검토|반려|질문): |$)/.exec(head)?.[1].trim();
   // 질문 페이지가 꺼져 있었으면 다시 켠 줄과 링크 줄이 보기 출력 앞에 붙는다. 상태 줄은 첫 줄이 아니라 `<작업번호> [` 줄에서 찾는다.
   return {
     status: new RegExp(`^${id} \\[(\\S+)\\]`, 'm').exec(head)?.[1],
     tool: /^맡길곳 · 배정: (\S+)/m.exec(head)?.[1],
     model: /^모델: (\S+)/m.exec(head)?.[1],
     effort: /^깊이: (\S+)/m.exec(head)?.[1],
+    check,
     waiting,
     rejected: /^반려: /m.test(head),
   };
@@ -120,17 +126,20 @@ const CRITERIA_LINE = /^## 끝 기준[ \t]*$/m;
 const USER_WORDS_LINE = /^## 사용자 원래 말[ \t]*$/m;
 
 // 썼음이면 specText를 문서 끝에 붙인다. 맨 위 절은 건드리지 않는다. 건너뜀이면 파일을 안 바꾼다. 어느 쪽이든 끝 기준이 있어야 한다.
+// 장부에 [대기] 허락이 없는데 모델이 허락이라 하면 끝 기준이 없을 때만 썼음처럼 기록한다(번갈아 보기 codex 재현: 쓴 글을 버리고 끝 기준이 없다며 멈췄다. gemini 재현: 이미 있으면 두 번 적혔다).
 export function recordSpec(root, id, spec) {
   const file = docFile(root, id);
   if (!fs.existsSync(file)) halt(`할 일 적기 단계에서 멈춤: ${file}이 없다`);
-  if (spec.outcome === '썼음') {
+  const unwaited = spec.outcome === '허락';
+  if (spec.outcome === '썼음' || (unwaited && spec.specText.trim() && !CRITERIA_LINE.test(fs.readFileSync(file, 'utf8')))) {
     if (!CRITERIA_LINE.test(spec.specText) || USER_WORDS_LINE.test(spec.specText)) {
       halt('할 일 적기 단계에서 멈춤: specText에 `## 끝 기준`이 없거나 `## 사용자 원래 말`이 들어 있다. 문서는 바꾸지 않았다');
     }
     const text = fs.readFileSync(file, 'utf8');
     fs.appendFileSync(file, `${text.endsWith('\n') ? '' : '\n'}\n${spec.specText.trim()}\n`);
   }
-  if (!CRITERIA_LINE.test(fs.readFileSync(file, 'utf8'))) halt(`할 일 적기 단계에서 멈춤: ${file}에 \`${CRITERIA}\` 제목 줄이 없다`);
+  if (CRITERIA_LINE.test(fs.readFileSync(file, 'utf8'))) return;
+  halt(unwaited ? `할 일 적기 단계에서 멈춤(허락이라 했으나 대기 허락 없음): ${spec.reason}` : `할 일 적기 단계에서 멈춤: ${file}에 \`${CRITERIA}\` 제목 줄이 없다`);
 }
 
 // 첫 `## 끝 기준` 제목 줄부터 문서 끝까지의 줄머리 번호(들여쓰기 허용, 1. 또는 1) 뒤에 공백이나 탭).

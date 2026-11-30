@@ -167,3 +167,22 @@ test('outside treats a relative path that is absolute (other drive) as outside',
   assert.equal(outside('C:\\proj', 'C:\\proj\\.claude\\agents\\planner.md', path.win32), false);
   assert.equal(outside('C:\\proj', 'C:\\proj\\..roles\\planner.md', path.win32), false);
 });
+
+test('upgrade notice: 전체 확인 명령 줄이 없으면 알리고 있으면 알리지 않으며, 백틱 안 글을 보여 주고 파일은 쓰지 않는다', t => {
+  const rel = '.claude/agents/implementer.md';
+  const dir = repo(t);
+  const line = '- 확인 명령: `node a.mjs 바뀐 파일들`, 설명 `파일경로`\n';
+  const put = text => fs.writeFileSync(path.join(dir, rel), lf(old(rel)).split(MARK)[0] + MARK + text);
+  put(line);
+  const before = read(dir, rel);
+  const missing = install(dir, '--upgrade');
+  assert.match(missing, /implementer\.md.*'- 전체 확인 명령:' 줄이 없다/);
+  assert.match(missing, /`node a\.mjs 바뀐 파일들`, `파일경로`/);
+  assert.equal(read(dir, rel), before);
+  put(line + '- 전체 확인 명령: `npm test`\n');
+  const full = install(dir, '--upgrade');
+  assert.doesNotMatch(full, /전체 확인 명령:' 줄이 없다/);
+  assert.match(full, /`node a\.mjs 바뀐 파일들`, `파일경로`/);
+  fs.writeFileSync(path.join(dir, rel), lf(old(rel)).split(MARK)[0].replace('\n', '\n- 전체 확인 명령: `npm test`\n') + MARK + line);
+  assert.match(install(dir, '--upgrade'), /전체 확인 명령:' 줄이 없다/);
+});

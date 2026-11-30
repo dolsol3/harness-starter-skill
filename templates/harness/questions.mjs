@@ -1,6 +1,8 @@
 // 사람에게 넘기는 세 갈래. 허락은 답이 올 때까지 그 작업만 멈추고, 확인은 진행하며 묻고, 기록은 AI가 정한 일을 적어만 둔다.
 // 허락·확인은 일감 목록의 질문 목록에, 기록은 처리함 목록에 남는다.
 // 상태 규칙(답을 기다리는 작업 막기)은 ledger.mjs가, 명령줄은 backlog.mjs가 맡는다.
+import fs from 'node:fs';
+import path from 'node:path';
 import { find } from './ledger.mjs';
 
 // 사람이 정할 행동과 그 뜻(질문 페이지에 그대로 보인다). 설계확인은 확인이, 나머지는 허락이 묻는다. 여기에 들지 않는 일은 기록으로 남긴다.
@@ -40,6 +42,30 @@ function choices(text) {
   return list;
 }
 
+// 그림은 스크립트를 들 수 있는 svg를 빼고 이 확장자만 받는다.
+const 그림확장자 = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
+
+// "이름=경로|이름=경로"의 그림을 보기에 붙인다. 경로는 프로젝트 안 실제 그림 파일이어야 하고 root 기준 상대 경로로 저장한다.
+function attachPictures(what, options, text, root) {
+  const base = fs.realpathSync(root);
+  const seen = new Set();
+  for (const part of text.split('|')) {
+    const [name, ...rest] = part.split('=');
+    const file = rest.join('=').trim();
+    const item = options.find(option => option.이름 === name.trim());
+    if (!item || !file) throw new Error(`${what} 거절: --그림은 "이름=경로|이름=경로"로 적고 이름은 --보기에 있어야 한다(${part})`);
+    if (seen.has(item.이름)) throw new Error(`${what} 거절: --그림에 ${item.이름}이(가) 두 번 있다`);
+    seen.add(item.이름);
+    if (path.isAbsolute(file)) throw new Error(`${what} 거절: 그림 ${file}은(는) 프로젝트 안 상대 경로로 적는다`);
+    if (!fs.existsSync(path.resolve(base, file))) throw new Error(`${what} 거절: 그림 ${file} 파일이 없다`);
+    const real = fs.realpathSync(path.resolve(base, file));
+    const inside = path.relative(base, real);
+    if (inside.startsWith('..') || path.isAbsolute(inside) || !fs.statSync(real).isFile()) throw new Error(`${what} 거절: 그림 ${file}은(는) 프로젝트 안의 파일이어야 한다`);
+    if (!그림확장자.includes(path.extname(real).toLowerCase())) throw new Error(`${what} 거절: 그림 ${file}은(는) ${그림확장자.join(' ')}만 받는다`);
+    item.그림 = inside.split(path.sep).join('/');
+  }
+}
+
 // 허락·확인 공통: 작업과 제목, 빈 칸, 보기, 추천을 살피고 보기 목록을 돌려준다.
 function prepare(what, ledger, id, title, fields, names) {
   find(ledger, id);
@@ -49,6 +75,7 @@ function prepare(what, ledger, id, title, fields, names) {
   if (!options.some(item => item.이름 === fields.추천)) {
     throw new Error(`${what} 거절: --추천 ${fields.추천}은(는) 보기에 없다(${options.map(item => item.이름).join(', ')})`);
   }
+  if (fields.그림 !== undefined) attachPictures(what, options, fields.그림, fields.루트);
   return options;
 }
 

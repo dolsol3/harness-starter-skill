@@ -10,6 +10,9 @@ import { signals } from './patch.mjs';
 const esc = text =>
   String(text ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
+const evidence = text => String(text).split(/(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]])/gi)
+  .map((part, index) => index % 2 ? `<a href="${esc(part)}">${esc(part)}</a>` : esc(part)).join('');
+
 const STYLE = `
 :root{--bg:#f5f6f8;--card:#fff;--ink:#1c2128;--sub:#5b6573;--line:#dde1e7;--accent:#2557d6;--hot:#b8420a;--hotbg:#fff3ea;--ok:#17734a}
 @media(prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--ink:#e8ebf0;--sub:#9aa5b4;--line:#2d333c;--accent:#7aa2ff;--hot:#ff9a62;--hotbg:#2a1f18;--ok:#4cc38a}}
@@ -28,7 +31,7 @@ h1{font-size:1.5rem;margin:0 0 4px}h2{font-size:1.2rem;margin:36px 0 12px}h3{fon
 .why{font-size:.92rem;color:var(--sub);margin:6px 0}
 .option{display:flex;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin:8px 0;cursor:pointer}
 .option:has(input:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
-.option small{display:block}.option em{font-style:normal;font-size:.78rem;margin-left:8px;color:var(--ok);border:1px solid var(--ok);border-radius:99px;padding:0 7px}
+.option img{display:block;max-width:100%;height:auto;margin-top:6px;border-radius:6px}.option small{display:block}.option em{font-style:normal;font-size:.78rem;margin-left:8px;color:var(--ok);border:1px solid var(--ok);border-radius:99px;padding:0 7px}
 textarea{width:100%;min-height:64px;margin:6px 0;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
 button{font:inherit;padding:8px 16px;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}button:disabled{opacity:.5}.card.done{opacity:.6}
 output{margin-left:10px;font-size:.92rem}
@@ -66,7 +69,8 @@ for (const card of document.querySelectorAll('[data-q]')) {
   });
 }`;
 
-const count = (book, state) => book.작업.filter(task => task.상태 === state).length;
+const pageState = task => task.상태 === '올림' && task.종류 === '콘텐츠' ? '판정 대기' : task.상태;
+const count = (book, state) => book.작업.filter(task => pageState(task) === state).length;
 const empty = text => `<p class="sub">${text}</p>`;
 
 // 날짜는 이 컴퓨터 시간대로 보인다.
@@ -83,6 +87,7 @@ function tiles(book, permits, confirms, fixes, patched) {
     ['고칠 것', fixes, '#fix', fixes > 0],
     ['덧댄 곳', patched, '#patch', patched > 0],
     ['병합 대기', count(book, '올림'), '#progress', false],
+    ...(count(book, '판정 대기') ? [['판정 대기', count(book, '판정 대기'), '#progress', false]] : []),
     ['진행중', count(book, '진행중'), '#progress', false],
     ['할일', count(book, '할일'), '#progress', false],
     ['완료', count(book, '완료'), '#progress', false],
@@ -94,9 +99,15 @@ const handledCard = item => `<article class="card"><header><span class="ref">${e
 <h3>${esc(item.제목)}</h3><p>${esc(item.설명)}</p><p class="why"><b>이유</b> ${esc(item.이유)}</p></article>`;
 
 // 허락과 확인이 함께 쓰는 답하는 카드. notes는 꼬리표와 보기 사이에 들어가는 설명 줄이다.
-function answerCard(item, tag, notes) {
+// 그림은 서버가 그릴 때만 <img>로 붙이고(imageUrl이 주소를 만든다), 정적 파일은 경로 글로만 적는다(토큰이 파일에 남지 않게).
+const picture = (item, choice, imageUrl) => {
+  if (!choice.그림) return '';
+  return imageUrl ? `<img loading="lazy" alt="${esc(choice.이름)}" src="${esc(imageUrl(item.번호, choice.이름))}">` : `<small>그림: ${esc(choice.그림)}</small>`;
+};
+
+function answerCard(item, tag, notes, imageUrl) {
   const options = item.보기.map(choice => `<label class="option"><input type="radio" name="${esc(item.번호)}" value="${esc(choice.이름)}">
-<span><b>${esc(choice.이름)}</b>${choice.이름 === item.추천 ? '<em>추천</em>' : ''}<small>고르면: ${esc(choice.결과)}</small></span></label>`).join('');
+<span><b>${esc(choice.이름)}</b>${choice.이름 === item.추천 ? '<em>추천</em>' : ''}<small>고르면: ${esc(choice.결과)}</small>${picture(item, choice, imageUrl)}</span></label>`).join('');
   return `<article class="card" data-q="${esc(item.번호)}" data-stamp="${esc(item.만든시각)}">
 <header><span class="tag">${tag}</span><span class="ref">${esc(item.번호)} · ${esc(item.작업)}</span></header>
 <h3>${esc(item.제목)}</h3><p>${esc(item.설명)}</p>
@@ -108,9 +119,9 @@ ${notes}${options}
 
 const reasonLine = item => (item.까닭 ? `<p class="why"><b>까닭</b> ${esc(item.까닭)} — ${esc(까닭설명[item.까닭])}</p>\n` : '');
 
-const permitCard = item => answerCard(item, esc(item.행동), `<p class="why">${esc(행동설명[item.행동])}이라 사람이 정합니다.</p>\n${reasonLine(item)}`);
+const permitCard = (item, imageUrl) => answerCard(item, esc(item.행동), `<p class="why">${esc(행동설명[item.행동])}이라 사람이 정합니다.</p>\n${reasonLine(item)}`, imageUrl);
 
-const confirmCard = item => answerCard(item, '확인', `${reasonLine(item)}<p class="why">AI가 추천한 보기(<b>${esc(item.추천)}</b>)대로 진행하고 있습니다. <b>기한</b> ${esc(minute(deadline(item)))}까지 답이 없으면 추천대로 확정되고, 다른 보기를 고르면 고칠 것으로 남습니다.</p>\n`);
+const confirmCard = (item, imageUrl) => answerCard(item, '확인', `${reasonLine(item)}<p class="why">AI가 추천한 보기(<b>${esc(item.추천)}</b>)대로 진행하고 있습니다. <b>기한</b> ${esc(minute(deadline(item)))}까지 답이 없으면 추천대로 확정되고, 다른 보기를 고르면 고칠 것으로 남습니다.</p>\n`, imageUrl);
 
 const fixCard = item => `<article class="card"><header><span class="tag">고칠 것</span><span class="ref">${esc(item.번호)} · ${esc(item.작업)}</span></header>
 <h3>${esc(item.제목)}</h3><p>AI가 진행한 것 <b>${esc(item.추천)}</b> → 사람의 답 <b>${esc(item.답)}</b>${item.직접 ? ' (직접 적음)' : ''}</p></article>`;
@@ -143,7 +154,8 @@ function taskTable(book, tasks) {
     const tool = task.배정 ?? task.맡길곳;
     const mark = openQuestions(book, task.번호).map(item => ` <span class="tag">${esc(item.번호)} 답 대기</span>`).join('');
     const who = [tool && `배정 ${tool}`, task.검토 && `검토 ${task.검토}`].filter(Boolean).join(', ');
-    return `<tr><td class="ref">${esc(task.번호)}</td><td>${esc(task.제목)}${mark}</td><td>${esc(areas.join(', '))}</td><td>${esc(who)}</td></tr>`;
+    const proof = task.상태 === '올림' && task.증거 ? `<p class="why"><b>증거</b> ${evidence(task.증거)}</p>` : '';
+    return `<tr><td class="ref">${esc(task.번호)}</td><td>${esc(task.제목)}${mark}${proof}</td><td>${esc(areas.join(', '))}</td><td>${esc(who)}</td></tr>`;
   });
   return `<table class="tasks"><tr><th>번호</th><th>제목</th><th>고칠곳</th><th>맡길곳</th></tr>${rows.join('')}</table>`;
 }
@@ -160,9 +172,9 @@ function deferred(tasks) {
 }
 
 function progress(book) {
-  const groups = [['진행중', '진행중'], ['올림', '병합 대기 (브랜치에 올렸고 기본 브랜치에 병합되기를 기다림)'], ['할일', '할일'], ['완료', '완료']];
+  const groups = [['진행중', '진행중'], ['올림', '병합 대기 (브랜치에 올렸고 기본 브랜치에 병합되기를 기다림)'], ['판정 대기', '판정 대기'], ['할일', '할일'], ['완료', '완료']];
   const blocks = groups.map(([state, label]) => {
-    const tasks = book.작업.filter(task => task.상태 === state);
+    const tasks = book.작업.filter(task => pageState(task) === state);
     if (!tasks.length) return '';
     const table = taskTable(book, tasks);
     return state === '완료'
@@ -178,7 +190,7 @@ const answerCell = item => {
   return item.상태 === '반영함' ? `반영됨: ${answer} (커밋 ${esc(item.커밋)}, ${esc(item.반영설명)})` : `→ ${answer}`;
 };
 
-export function render(book, now = new Date(), patched = []) {
+export function render(book, now = new Date(), patched = [], imageUrl = null) {
   const shown = state => book.질문.filter(item => shownState(item, now) === state);
   const [permits, confirms, fixes, settled] = ['대기', '확인중', '고칠것', '확정'].map(shown);
   const answered = book.질문.filter(item => ['답함', '반영함'].includes(shownState(item, now)));
@@ -191,10 +203,10 @@ export function render(book, now = new Date(), patched = []) {
 ${tiles(book, permits.length, confirms.length, fixes.length, patched.length)}
 <h2 id="permit">허락할 것 ${permits.length}개</h2>
 <p class="hint">답이 올 때까지 그 작업만 멈춰 있습니다.</p>
-${permits.length ? permits.map(permitCard).join('') : empty('지금 허락할 것이 없습니다.')}
+${permits.length ? permits.map(item => permitCard(item, imageUrl)).join('') : empty('지금 허락할 것이 없습니다.')}
 <h2 id="confirm">확인할 것 ${confirms.length}개</h2>
 <p class="hint">AI가 추천대로 먼저 진행하고 있습니다. 맞으면 추천을, 아니면 다른 보기를 골라 주세요.</p>
-${confirms.length ? confirms.map(confirmCard).join('') : empty('지금 확인할 것이 없습니다.')}
+${confirms.length ? confirms.map(item => confirmCard(item, imageUrl)).join('') : empty('지금 확인할 것이 없습니다.')}
 <h2 id="fix">고칠 것 ${fixes.length}개</h2>
 <p class="hint">추천과 다르게 답하신 것 중 AI가 아직 고치지 않은 것입니다. 고치면 '답한 것'으로 옮겨집니다.</p>
 ${fixes.length ? fixes.map(fixCard).join('') : empty('지금 고칠 것이 없습니다.')}
@@ -213,7 +225,9 @@ ${progress(book)}
 }
 
 // 일감 목록과 git 기록을 읽어 그린 페이지. 쓰는 명령과 서버가 함께 쓴다.
-export const draw = (root, book) => render(book, new Date(), signals(root));
+// 그림 주소에 토큰을 실어 보낸다(서버가 그림에도 토큰을 요구한다).
+export const draw = (root, book, token) => render(book, new Date(), signals(root), (number, choice) =>
+  `/image?token=${encodeURIComponent(token)}&q=${encodeURIComponent(number)}&choice=${encodeURIComponent(choice)}`);
 
 // 신호를 이미 읽었으면(수정 작업 시작) 받아서 쓰고, 아니면 읽는다.
 export function write(root, book, patched = signals(root)) {

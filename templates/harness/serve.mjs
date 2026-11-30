@@ -21,7 +21,7 @@ const backlogOf = root => path.join(root, 'harness/backlog.mjs');
 const MAX_BODY = 20_000; // 글자 수. 답은 명령의 인자로 넘어가는데 한 인자가 길면(리눅스는 128KB) 명령을 못 부르므로 한글로 그 밑이다
 const HEADERS = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'",
   // 켜졌는지 볼 때 답한 서버가 저장된 pid의 우리 서버인지 맞춰 본다(alive).
   'X-Harness-Pid': String(process.pid),
 };
@@ -69,11 +69,30 @@ async function answer(req, res, root, token) {
   });
 }
 
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+
+// 질문 번호와 보기 이름으로 저장된 그림을 찾는다. 경로는 받지 않고, 저장 뒤 파일이 바뀌었을 수 있어 보내기 직전에 프로젝트 안의 파일인지 다시 본다.
+function image(res, root, params) {
+  const choice = ledger.load(root).질문.find(item => item.번호 === params.get('q'))?.보기.find(item => item.이름 === params.get('choice'));
+  const type = choice?.그림 && IMAGE_TYPES[path.extname(choice.그림).toLowerCase()];
+  const base = fs.realpathSync(root);
+  const real = type && fs.existsSync(path.join(root, choice.그림)) ? fs.realpathSync(path.join(root, choice.그림)) : '';
+  const inside = path.relative(base, real);
+  if (!real || inside.startsWith('..') || path.isAbsolute(inside) || !IMAGE_TYPES[path.extname(real).toLowerCase()] || !fs.statSync(real).isFile()) {
+    return send(res, 404, 'text/plain', '그림이 없다');
+  }
+  res.writeHead(200, { ...HEADERS, 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' });
+  return res.end(fs.readFileSync(real));
+}
+
 async function route(req, res, root, token) {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (req.method === 'GET' && url.pathname === '/') {
     if (url.searchParams.get('token') !== token) return send(res, 403, 'text/plain', WRONG_TOKEN);
-    return send(res, 200, 'text/html', page.draw(root, ledger.load(root)));
+    return send(res, 200, 'text/html', page.draw(root, ledger.load(root), token));
+  }
+  if (req.method === 'GET' && url.pathname === '/image') {
+    return url.searchParams.get('token') === token ? image(res, root, url.searchParams) : send(res, 403, 'text/plain', WRONG_TOKEN);
   }
   if (req.method === 'POST' && url.pathname === '/answer') return answer(req, res, root, token);
   return send(res, 404, 'text/plain', '없는 주소다');

@@ -3,11 +3,34 @@
 // 결과는 늘 git(rev-parse, status)으로 직접 확인한다. 실패는 던지지 않고 {ok: false, ...}로 돌려준다.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { killTree, SPAWN_GROUP } from './mullebanga-call.mjs';
 
 const OUTPUT_TAIL = 4000;
 const CHANGED_FILES = '바뀐 파일들';
+
+// 한 물레방아에서 여러 작업이 돌려보기를 함께 시작해도 실행 칸은 공유한다.
+export function createCheckQueue(repo) {
+  const file = repo && path.join(repo, 'harness', 'config.json');
+  const config = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const limit = config.확인명령동시상한 ?? Math.max(1, Math.floor(os.cpus().length / 2));
+  if (!Number.isInteger(limit) || limit < 1) throw new Error('확인명령동시상한은 1 이상의 정수다');
+  const waiting = [];
+  let active = 0;
+  return async job => {
+    if (active < limit) active++;
+    else await new Promise(resolve => waiting.push(resolve));
+    try {
+      return await job();
+    } finally {
+      if (waiting.length) waiting.shift()();
+      else active--;
+    }
+  };
+}
+
+const defaultCheckQueue = createCheckQueue();
 
 function git(cwd, ...args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -38,11 +61,12 @@ export function createWorktree(repo, name) {
   return { ok: true, worktree, branch, base };
 }
 
-// 지금 작업 폴더 내용을 가리키는 트리 해시. 도구가 아무것도 안 바꿨는지 볼 때 쓴다(스테이징만 하고 커밋은 하지 않는다).
+// 호출 전후 트리와 HEAD 대비 미커밋 변경을 따로 본다(스테이징만 하고 커밋은 하지 않는다).
 export function snapshot(worktree) {
   const staged = git(worktree, 'add', '-A');
   if (!staged.ok) return { ok: false, reason: gitMessage(staged) };
-  return { ok: true, tree: git(worktree, 'write-tree').out };
+  const tree = git(worktree, 'write-tree').out;
+  return { ok: true, tree, dirty: tree !== git(worktree, 'rev-parse', 'HEAD^{tree}').out };
 }
 
 export function commitAll(worktree, message) {
@@ -65,6 +89,11 @@ export function readCheckCommands(repo, file = '.claude/agents/implementer.md') 
   const line = fs.readFileSync(full, 'utf8').split('\n').find(text => text.startsWith('- 확인 명령:'));
   if (!line) return [];
   return [...line.matchAll(/`([^`]+)`/g)].map(match => match[1]);
+}
+
+// 확인방법은 대개 문장이라 명령인지 짐작하지 않는다. 줄 전체를 백틱으로 감싼 줄만 명령으로 돌린다.
+export function taskCheckCommands(text = '') {
+  return text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 2 && line.startsWith('`') && line.endsWith('`')).map(line => line.slice(1, -1).trim());
 }
 
 // 기준 브랜치와 갈라진 곳부터 지금까지 바뀐 파일: 앞서 커밋한 것, 커밋 전 것, 새 파일을 다 담는다(고치지 않은 위반도 계속 검사하려고).
@@ -122,7 +151,7 @@ const PYTHON = /^(python3?)(?=\s|$)/;
 const withPython = (command, python) => (python ? command.replace(PYTHON, quote(python)) : command);
 
 // 두 워크트리를 같이 돌리면 전체 pytest가 300초를 넘겨 멀쩡한 검사가 시간 초과로 실패했다.
-export async function runChecks(worktree, commands, { seconds = 900, base = 'HEAD', python } = {}) {
+export async function runChecks(worktree, commands, { seconds = 900, base = 'HEAD', python, queue = defaultCheckQueue } = {}) {
   if (commands.length === 0) return { ok: false, reason: '돌릴 확인 명령이 없다' };
   if (python && !fs.existsSync(python)) return { ok: false, reason: `일감목록.파이썬이 가리키는 파일이 없다: ${python}` };
   const reports = [];
@@ -135,7 +164,7 @@ export async function runChecks(worktree, commands, { seconds = 900, base = 'HEA
       command = template.replaceAll(CHANGED_FILES, files.map(quote).join(' '));
     }
     command = withPython(command, python);
-    const result = await runShell(command, worktree, seconds);
+    const result = await queue(() => runShell(command, worktree, seconds));
     if (result.exitCode !== 0) {
       return { ok: false, timedOut: result.timedOut, command: template, exitCode: result.exitCode, output: result.output.trim().slice(-OUTPUT_TAIL) };
     }

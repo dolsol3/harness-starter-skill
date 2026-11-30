@@ -64,6 +64,10 @@ test('the implementer works in its own worktree, so parallel implementers do not
   assert.equal(header(read('implementer.md')).isolation, 'worktree');
 });
 
+test('the implementer only reports tests that fluctuate under load independently of its changes', () => {
+  assert.match(read('implementer.md'), /^- 자기 변경과 무관하게 부하에서만 실패하거나 흔들리는 시험은 범위 밖이므로 고치지 않고, 시험 명령과 실패 내용을 보고에만 적는다\.$/m);
+});
+
 test('every agent has a 이 프로젝트 section for the skill to fill, so the project facts are not baked into the template', () => {
   for (const file of fs.readdirSync(dir)) assert.match(read(file), /^## 이 프로젝트\n- .+<.+>/m, file);
 });
@@ -81,6 +85,7 @@ test('planner, implementer, and reviewer templates use easy Korean role titles, 
   assert.match(planner, /`단계모델\.<단계>\.도구` 명시 override → 실행 도구의 `도구별단계모델\.<도구>\.<단계>`.*`gpt-6-luna medium`.*`gemini-3\.8-flash-medium medium`.*→ 프로필이 없을 때 `단계모델\.<단계>`/);
   assert.match(planner, /가벼운 단계.*`gpt-6-luna medium`.*`haiku medium`.*`gemini-3\.8-flash-medium medium`.*최종 품질 판정.*Antigravity의 `한 일 적기`·`올림`은 Flash로 넓히지 않고 `gemini-4-argon-medium medium`을 유지/);
   assert.match(planner, /추측하거나 조용히 다른 모델로 바꾸지 않는다/);
+  assert.match(planner, /`콘텐츠\.시안`.*사실·법규·깨짐.*`## 끝 기준` 앞 절.*`콘텐츠\.결과물폴더`.*`--선행 T-원본`.*`허락 --행동 외부발행`/);
   assert.match(planner, /읽기 전용 역할과 물레방아에서는 단계 지시의 문서·질문 전달 방식만 따르며 단계별 지시가 우선한다/);
   const workflow = fs.readFileSync(path.join(repo, 'templates/workflows/mullebanga.js'), 'utf8');
   assert.match(workflow, /단계모델.*agents.*함께 읽어.*agents.*로 돌려준다/);
@@ -104,6 +109,8 @@ test('planner, implementer, and reviewer templates use easy Korean role titles, 
 
 test('planner writes 끝 기준 that can be checked from commit contents or 돌려보기 records without a fresh run', () => {
   assert.match(read('planner.md'), /끝 기준은 커밋의 코드·파일 내용이나 돌려보기 기록\(확인 명령의 종료 코드·출력\)으로 확인할 수 있게 쓴다.*살피기가 새로 실행해야 하는 것은 끝 기준에 넣지 않고.*그 동작을 묶는 시험을 만들게 적는다/);
+  assert.match(read('planner.md'), /병합 뒤 메인 몫인 설치본 맞춤·전체 시험은 끝 기준에 넣지 않는다/);
+  assert.match(read('planner.md'), /`## 사용자 원래 말`은 한 글자도 바꾸지 않는다\. 그 내용에 직접 해당하는 원문이 있을 때만 '사용자가 정한 것' 표시와 날짜·이유를 붙이고 출처를 `파일:줄`로 적는다\. 작업 등록에 대한 단순 동의는 내용 결정이 아니다/);
 });
 
 test('researcher template reflects external research priority/fallback, Antigravity retention, and numbered agy calls', () => {
@@ -160,9 +167,20 @@ test('common and main instruction templates keep their role boundaries', () => {
     'silent fallback 금지', '모델 응답으로 대체하지 않는다', 'mullebanga-review.mjs', 'mullebanga-call.mjs',
     '올림', '병합', '완료', '기획 담당이 스스로 정한 것', '새 답 N개',
     '질문목록', '켜두기', '26회', '답`은 사람의 몫',
+    '콘텐츠.결과물폴더', '콘텐츠.기록장소', '판정', '--종류 내보내기',
   ]) assert.ok(main.includes(term), `main instructions missing: ${term}`);
   assert.doesNotMatch(main, /AGENTS\.md/);
   for (const file of [...['planner', 'researcher', 'implementer', 'reviewer'].map(role => `templates/agents/${role}.md`), 'templates/workflows/mullebanga.js', 'templates/harness/mullebanga-prompts.mjs']) {
     assert.doesNotMatch(fs.readFileSync(path.join(repo, file), 'utf8'), /harness\/main\.md/, file);
+  }
+});
+
+test('usage guide explains content project setup in its own section', () => {
+  const usage = fs.readFileSync(path.join(repo, 'guide/usage.md'), 'utf8');
+  const start = usage.indexOf('## 콘텐츠 프로젝트 설정');
+  assert.ok(start >= 0 && start < usage.indexOf('## 디자인 가이드가 있는 프로젝트'));
+  const section = usage.slice(start, usage.indexOf('\n## ', start + 1));
+  for (const term of ['콘텐츠', '결과물폴더', '기록장소', '시안', '.gitignore', 'implementer.md', '--시간제한', '결과물 목록']) {
+    assert.ok(section.includes(term), `content setup section missing: ${term}`);
   }
 });

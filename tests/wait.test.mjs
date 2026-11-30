@@ -8,6 +8,8 @@ import { repo, ok, refused, rewrite, backlogLater } from './helpers.mjs';
 
 const NEW = '새 답 1개(Q-1 답함). 메인은 node harness/backlog.mjs 질문목록 --상태 답함(고칠것은 --상태 고칠것)으로 읽는다';
 const NOTHING = '기다릴 질문도 새 답도 없다';
+const START = '지금 할 일: T-1: 시작·물레방아';
+const NONE = '지금 할 일: 없음';
 const COMMON = ['--설명', '쓰지 않는 열이다', '--보기', '지운다=열이 사라진다|둔다=그대로 남는다', '--추천', '둔다', '--이유', '되돌릴 수 없다'];
 const PERMIT = ['허락', 'T-1', '지울까요', '--행동', '삭제', ...COMMON];
 const CONFIRM = ['확인', 'T-1', '어느 문서를 따를까요', '--까닭', '문서충돌', ...COMMON];
@@ -23,7 +25,7 @@ async function timed(dir, ...args) {
 
 function asked(t, question) {
   const dir = repo(t);
-  ok(dir, '추가', '일');
+  ok(dir, '추가', '일', '--영역', 'src');
   ok(dir, ...question);
   return dir;
 }
@@ -41,7 +43,7 @@ test('waiting ends a few seconds after the person answers and leaves the new-ans
   const answered = Date.now();
   const result = await waiting;
   assert.ok(Date.now() - answered < 5000, 'it ends within 5 seconds of the answer');
-  assert.deepEqual([result.status, result.stdout], [0, `${NEW}\n`]);
+  assert.deepEqual([result.status, result.stdout], [0, `${NEW}\n${START}\n`]);
   assert.equal(ledgerOf(dir).질문[0].새답, true);
 });
 
@@ -50,7 +52,7 @@ test('an answer already there ends waiting at once without removing the mark', a
   ok(dir, '답', 'Q-1', '둔다');
   const result = await timed(dir, '--분', '1');
   assert.ok(result.took < 2000, `took ${result.took}ms`);
-  assert.deepEqual([result.status, result.stdout], [0, `${NEW}\n`]);
+  assert.deepEqual([result.status, result.stdout], [0, `${NEW}\n${START}\n`]);
   assert.equal(ledgerOf(dir).질문[0].새답, true);
 });
 
@@ -58,7 +60,7 @@ test('waiting ends without an answer when the limit passes', async t => {
   const dir = asked(t, CONFIRM);
   const result = await timed(dir, '--분', '0.05');
   assert.ok(result.took > 3000 && result.took < 10000, `took ${result.took}ms`);
-  assert.deepEqual([result.status, result.stdout], [0, '답 없이 지났다(0.05분). 캐시 유지를 위해 --횟수 2로 다시 건다(하루 최대 26회)\n']);
+  assert.deepEqual([result.status, result.stdout], [0, `답 없이 지났다(0.05분). 캐시 유지를 위해 --횟수 2로 다시 건다(하루 최대 26회)\n${START}\n`]);
 });
 
 test('cache waiting stays open without questions until the limit passes', async t => {
@@ -66,7 +68,7 @@ test('cache waiting stays open without questions until the limit passes', async 
   const before = fs.existsSync(path.join(dir, 'harness/backlog.json'));
   const result = await timed(dir, '--분', '0.05', '--횟수', '1');
   assert.ok(result.took > 3000 && result.took < 10000, `took ${result.took}ms`);
-  assert.deepEqual([result.status, result.stdout], [0, '캐시 유지(0.05분, 1/26회): 다음은 --횟수 2로 다시 건다\n']);
+  assert.deepEqual([result.status, result.stdout], [0, `캐시 유지(0.05분, 1/26회): 다음은 --횟수 2로 다시 건다\n${NONE}\n`]);
   assert.equal(fs.existsSync(path.join(dir, 'harness/backlog.json')), before);
 });
 
@@ -79,13 +81,13 @@ test('cache waiting ends when an answer arrives even if it started without quest
   });
   await sleep(3000);
   assert.equal(done, false, 'it keeps waiting without questions');
-  ok(dir, '추가', '일');
+  ok(dir, '추가', '일', '--영역', 'src');
   ok(dir, ...PERMIT);
   ok(dir, '답', 'Q-1', '둔다');
   const answered = Date.now();
   const result = await waiting;
   assert.ok(Date.now() - answered < 5000, 'it ends within 5 seconds of the answer');
-  assert.deepEqual([result.status, result.stdout], [0, `${NEW}\n`]);
+  assert.deepEqual([result.status, result.stdout], [0, `${NEW}\n${START}\n`]);
   assert.equal(ledgerOf(dir).질문[0].새답, true);
 });
 
@@ -93,7 +95,7 @@ test('cache waiting stops at the daily count limit', async t => {
   const dir = repo(t);
   const result = await timed(dir, '--분', '0.05', '--횟수', '26');
   assert.ok(result.took > 3000 && result.took < 10000, `took ${result.took}ms`);
-  assert.deepEqual([result.status, result.stdout], [0, '답 없이 지났다(0.05분, 26/26회 하루 상한). 다시 걸지 않는다\n']);
+  assert.deepEqual([result.status, result.stdout], [0, `답 없이 지났다(0.05분, 26/26회 하루 상한). 다시 걸지 않는다\n${NONE}\n`]);
 });
 
 test('cache counts outside integers from 1 to 26 are refused', t => {
@@ -105,7 +107,7 @@ test('cache counts outside integers from 1 to 26 are refused', t => {
 
 test('with nothing to wait for it ends at once', async t => {
   const empty = repo(t);
-  ok(empty, '추가', '일');
+  ok(empty, '추가', '일', '--영역', 'src');
   const read = asked(t, PERMIT);
   ok(read, '답', 'Q-1', '둔다');
   ok(read, '질문목록', '--상태', '답함');
@@ -116,7 +118,7 @@ test('with nothing to wait for it ends at once', async t => {
   for (const dir of [empty, read, settled]) {
     const result = await timed(dir, '--분', '1');
     assert.ok(result.took < 2000, `took ${result.took}ms`);
-    assert.deepEqual([result.status, result.stdout], [0, `${NOTHING}\n`]);
+    assert.deepEqual([result.status, result.stdout], [0, `${NOTHING}\n${START}\n`]);
   }
 });
 

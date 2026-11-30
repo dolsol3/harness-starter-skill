@@ -71,6 +71,12 @@ test('a new task waits as 할일; 다음 shows the first one that can start', t 
   assert.equal(ok(dir, '목록', '--상태', '진행중').trim(), '작업이 없다');
 });
 
+test('content and export tasks can be registered', t => {
+  const { dir } = repo(t);
+  assert.match(ok(dir, '추가', '콘텐츠 제작', '--종류', '콘텐츠'), /T-1 \[할일\] 콘텐츠 콘텐츠 제작/);
+  assert.match(ok(dir, '추가', '결과 내보내기', '--종류', '내보내기'), /T-2 \[할일\] 내보내기 결과 내보내기/);
+});
+
 test('start is refused without the area and the way to check the end; the options fill the blanks', t => {
   const { dir } = repo(t);
   ok(dir, '추가', '로그인 만들기');
@@ -126,7 +132,7 @@ test('submitting needs a real commit and the evidence; 완료 needs the commit m
 test('each command takes only its own options, so the status cannot be set by hand', t => {
   const { dir } = repo(t);
   assert.match(refused(dir, '추가', '로그인 만들기', '--상태', '완료', ...WHERE), /--상태은\(는\) 이 명령에서 쓰지 않는다/);
-  assert.match(refused(dir, '추가', '이상한 종류', '--종류', '버그'), /기능 또는 수정/);
+  assert.match(refused(dir, '추가', '이상한 종류', '--종류', '버그'), /기능 또는 수정 또는 콘텐츠 또는 내보내기/);
   ok(dir, '추가', '로그인 만들기', ...WHERE);
   assert.equal(statusOf(dir, 'T-1'), '할일');
   assert.match(refused(dir, '시작', 'T-1', '--상태', '완료'), /쓸 수 있는 옵션: --영역 --확인방법 --원인 --방향/);

@@ -128,7 +128,7 @@ test('할 일 적기: 확인은 작업이 안 멈추고 기록은 남으며 빈 
   const [task] = (await s.run(['--도구', 'codex', 'T-1'])).json;
   assert.equal(task.raised, true);
   assert.match(s.ledger('질문목록', '--상태', '확인중'), /\[확인중\] T-1 설계확인\(구조변경\) 폴더를 나눈다/);
-  assert.equal(JSON.parse(read(s.dir, 'harness/backlog.json')).처리함.length, 1);
+  assert.deepEqual(JSON.parse(read(s.dir, 'harness/backlog.json')).처리함.map(record => record.제목), ['물레방아 재개', '이름을 정했다']);
 });
 
 test('할 일 적기: 하이픈으로 시작하는 값을 그대로 남긴다', async t => {
@@ -141,16 +141,50 @@ test('할 일 적기: 하이픈으로 시작하는 값을 그대로 남긴다', 
   const [task] = (await s.run(['--도구', 'codex', 'T-1'])).json;
   assert.equal(task.raised, true);
   const ledger = JSON.parse(read(s.dir, 'harness/backlog.json'));
-  const record = ledger.처리함[0];
+  const record = ledger.처리함.find(item => item.제목 === '- 기록');
   assert.deepEqual([record.제목, record.설명, record.이유], ['- 기록', '- 기록 설명', '- 기록 이유']);
   const question = ledger.질문[0];
   assert.deepEqual([question.제목, question.설명, question.보기[0].결과, question.이유], ['- 확인', '- 확인 설명', '- 결과', '- 확인 이유']);
 });
 
-test('할 일 적기: 대기 질문이 있으면 asks 없이도 멈춘다', async t => {
+// 대기 판정은 모델 대답이 아니라 코드가 읽은 장부 [대기] 줄로 한다(확인 뒤 멈추고 같은 확인을 또 물었다).
+test('할 일 적기: 확인중 질문만 있으면 모델이 그 줄을 대기로 넣거나 허락으로 돌려줘도 멈추지 않는다', async t => {
+  const s = setup(t, { tools: ['codex', 'codex'] });
+  const confirm = id => s.ledger('확인', id, '폴더를 나눈다', '--까닭', '구조변경', '--설명', '설명', '--보기', '나눔=나눈다|둠=둔다', '--추천', '나눔', '--이유', '이유');
+  const line = `${confirm('T-1')}`.match(/Q-\d+ \[확인중\].*/)[0];
+  confirm('T-2');
+  s.scenario({ 'T-1': { spec: [{ payload: { outcome: '건너뜀', pendingQuestions: [line] } }] }, 'T-2': { spec: [{ payload: { outcome: '허락', reason: '확인을 물었다' } }] } });
+  const res = await s.run(['--도구', 'codex', 'T-1', 'T-2']);
+  assert.deepEqual(res.json.map(task => [task.id, task.raised]), [['T-1', true], ['T-2', true]], res.stderr);
+});
+
+test('할 일 적기: 장부에 [대기] 허락 질문이 있으면 모델이 빈 목록을 돌려줘도 그 질문을 이유로 멈춘다', async t => {
   const s = setup(t);
-  s.scenario({ 'T-1': { spec: [{ payload: { pendingQuestions: ['Q-9 [대기] 물음'] } }] } });
-  stoppedAt((await s.run(['--도구', 'codex', 'T-1'])).json[0], '할 일 적기', 'Q-9');
+  s.ledger('허락', 'T-1', '지울까', '--행동', '삭제', '--설명', '설명', '--보기', '예=지움|아니오=둠', '--추천', '아니오', '--이유', '이유');
+  s.scenario({ 'T-1': { spec: [{ payload: { outcome: '건너뜀', pendingQuestions: [] } }] } });
+  stoppedAt((await s.run(['--도구', 'codex', 'T-1'])).json[0], '할 일 적기', '[대기]', '지울까');
+  assert.deepEqual(calledStages(s.called()), ['T-1:spec:codex']);
+});
+
+// 장부에 [대기] 허락이 없는데 모델이 허락이라 하면 썼음처럼 기록하고, 쓴 글도 끝 기준도 없으면 그 까닭으로 멈춘다(번갈아 보기 codex 재현).
+test('할 일 적기: [대기] 허락 없이 허락이라 하면 specText를 기록해 넘어가고, 끝 기준도 없으면 대기 허락 없음으로 멈춘다', async t => {
+  const s = setup(t, { bareSpec: true, tools: ['codex', 'codex'] });
+  s.scenario({ 'T-1': { spec: [{ payload: { outcome: '허락', specText: '## 왜 하나\n시험\n\n## 끝 기준\n\n1. 된다\n' } }] }, 'T-2': { spec: [{ payload: { outcome: '허락', reason: '물었다' } }] } });
+  const res = await s.run(['--도구', 'codex', 'T-1', 'T-2']);
+  assert.equal(res.json[0].raised, true, res.stderr);
+  assert.ok(read(s.dir, 'docs/tasks/T-1.md').endsWith('## 끝 기준\n\n1. 된다\n'));
+  stoppedAt(res.json[1], '할 일 적기', '허락이라 했으나 대기 허락 없음', '물었다');
+});
+
+// 제목 속 [대기]는 대기가 아니고, 끝 기준이 이미 있으면 허락이라 한 specText를 덧붙이지 않는다(번갈아 보기 gemini 재현).
+test('할 일 적기: 제목에 [대기]가 든 확인중 질문은 멈추지 않고, 끝 기준이 있으면 허락의 specText를 두 번 적지 않는다', async t => {
+  const s = setup(t, { tools: ['codex', 'codex'] });
+  s.ledger('확인', 'T-1', '[대기] 문구를 바꿀까', '--까닭', '구조변경', '--설명', '설명', '--보기', '예=바꿈|아니오=둠', '--추천', '예', '--이유', '이유');
+  s.scenario({ 'T-1': { spec: [{ payload: { outcome: '건너뜀', pendingQuestions: [] } }] }, 'T-2': { spec: [{ payload: { outcome: '허락', specText: '## 끝 기준\n\n1. 다시 적음\n' } }] } });
+  const res = await s.run(['--도구', 'codex', 'T-1', 'T-2']);
+  assert.deepEqual(res.json.map(task => [task.id, task.raised]), [['T-1', true], ['T-2', true]], res.stderr);
+  const doc = read(s.dir, 'docs/tasks/T-2.md');
+  assert.deepEqual([doc.match(/^## 끝 기준$/gm).length, doc.includes('다시 적음')], [1, false]);
 });
 
 test('맞춰보기: passed false나 높음·중간 지적이면 멈추고 워크트리를 안 만든다. 낮음만이면 통과한다', async t => {

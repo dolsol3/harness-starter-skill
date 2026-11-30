@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { repo, ok, backlog, stopAtEnd } from './helpers.mjs';
+import { repo, ok, backlog, stopAtEnd, fileLinkSkip, tempDir } from './helpers.mjs';
 
 const ASK = ['--행동', '삭제', '--설명', '쓰지 않는 열이다', '--보기', '지운다=열이 사라진다|둔다=그대로 남는다', '--추천', '둔다', '--이유', '되돌릴 수 없다'];
 
@@ -225,4 +225,46 @@ test('an answer whose bytes arrive in pieces is read whole, even when a Korean l
   });
   assert.equal(status, 200);
   assert.equal(s.ledger().질문[0].답, '삭제하지 마세요');
+});
+
+test('the picture of a choice is sent by question number and choice name, only for the token, and only while it is still a picture inside the project', { skip: fileLinkSkip }, async t => {
+  const dir = repo(t);
+  ok(dir, '추가', '일');
+  const bytes = Buffer.from([137, 80, 78, 71, 0, 1, 2, 255]);
+  fs.mkdirSync(path.join(dir, 'shots'));
+  for (const name of ['a', 'b']) fs.writeFileSync(path.join(dir, `shots/${name}.png`), bytes);
+  ok(dir, '질문', 'T-1', '열을 지울까요', ...ASK, '--그림', '지운다=shots/a.png');
+  const s = await launch(t, dir);
+  const get = (query, token = s.token) => fetch(`${s.base}/image?token=${token}&${query}`);
+  const pick = `q=Q-1&choice=${encodeURIComponent('지운다')}`;
+  const found = await get(pick);
+  assert.equal(found.status, 200);
+  assert.equal(found.headers.get('content-type'), 'image/png');
+  assert.equal(found.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await found.arrayBuffer()), bytes);
+  assert.match(found.headers.get('content-security-policy'), /default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'/);
+  assert.equal((await get(pick, 'nope')).status, 403);
+  assert.equal((await fetch(`${s.base}/image?${pick}`)).status, 403);
+  for (const query of ['q=Q-9&choice=지운다', 'q=Q-1&choice=없다', `q=Q-1&choice=${encodeURIComponent('둔다')}`, 'path=shots/b.png']) {
+    assert.equal((await get(query)).status, 404, query);
+  }
+  // 경로 인자는 읽지 않는다: 그림 있는 보기를 골라도 path가 가리키는 파일 대신 저장된 그림만 나간다
+  fs.writeFileSync(path.join(dir, 'shots/b.png'), 'other');
+  assert.deepEqual(Buffer.from(await (await get(`${pick}&path=shots/b.png`)).arrayBuffer()), bytes);
+  const edit = change => {
+    const book = s.ledger();
+    change(book.질문[0].보기[0]);
+    fs.writeFileSync(path.join(dir, 'harness/backlog.json'), JSON.stringify(book));
+  };
+  edit(choice => { choice.그림 = 'harness/backlog.json'; });
+  assert.equal((await get(pick)).status, 404, 'not a picture extension');
+  edit(choice => { choice.그림 = 'shots/gone.png'; });
+  assert.equal((await get(pick)).status, 404, 'a file that is gone');
+  edit(choice => { choice.그림 = 'shots/a.png'; });
+  assert.match(await (await fetch(`${s.base}/?token=${s.token}`)).text(), /<img loading="lazy" alt="지운다" src="\/image\?token=\w+&amp;q=Q-1&amp;choice=%EC%A7%80%EC%9A%B4%EB%8B%A4">/);
+  const outside = tempDir(t, 'out-');
+  fs.writeFileSync(path.join(outside, 'o.png'), bytes);
+  fs.rmSync(path.join(dir, 'shots/a.png'));
+  fs.symlinkSync(path.join(outside, 'o.png'), path.join(dir, 'shots/a.png'));
+  assert.equal((await get(pick)).status, 404, 'a link that now leaves the project');
 });

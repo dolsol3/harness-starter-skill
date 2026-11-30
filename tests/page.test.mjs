@@ -142,6 +142,41 @@ test('the patched files section lists each file with its fix commits, lights its
   assert.match(render(book(), at), /<h2 id="patch">덧댄 곳 0개<\/h2>[\s\S]*지금 없습니다\./);
 });
 
+test('submitted content waits for judgment while other kinds still wait for merge', () => {
+  const html = render(book({ 작업: [
+    task({ 번호: 'T-1', 제목: '콘텐츠 결과', 종류: '콘텐츠', 상태: '올림' }),
+    task({ 번호: 'T-2', 제목: '기능 결과', 상태: '올림' }),
+    task({ 번호: 'T-3', 제목: '내보내기 결과', 종류: '내보내기', 상태: '올림' }),
+    task({ 번호: 'T-4', 제목: '진행 콘텐츠', 종류: '콘텐츠', 상태: '진행중' }),
+  ] }), at);
+  assert.match(html, /href="#progress"><b>1<\/b>판정 대기<\/a>/);
+  assert.match(html, /href="#progress"><b>2<\/b>병합 대기<\/a>/);
+  assert.match(html, /<h3>진행중 1개<\/h3>[\s\S]*진행 콘텐츠/);
+  assert.match(html, /<h3>판정 대기 1개<\/h3>[\s\S]*콘텐츠 결과/);
+  const merge = html.slice(html.indexOf('<h3>병합 대기'), html.indexOf('<h3>판정 대기'));
+  assert.match(merge, /기능 결과[\s\S]*내보내기 결과/);
+  assert.doesNotMatch(merge, /콘텐츠 결과/);
+});
+
+test('submitted evidence links only HTTP(S) addresses and escapes text and link attributes', () => {
+  const proof = `<script>bad()</script> "' <https://example.com/view?a=1&b=2> HTTP://localhost:3000/result javascript:alert(1) file:///tmp/result`;
+  const html = render(book({ 작업: [task({ 상태: '올림', 증거: proof })] }), at);
+  assert.ok(html.includes('<a href="https://example.com/view?a=1&amp;b=2">https://example.com/view?a=1&amp;b=2</a>'));
+  assert.ok(html.includes('<a href="HTTP://localhost:3000/result">HTTP://localhost:3000/result</a>'));
+  assert.ok(html.includes('&lt;script&gt;bad()&lt;/script&gt; &quot;&#39; &lt;<a'));
+  assert.ok(html.includes('</a>&gt;'));
+  assert.ok(html.includes('javascript:alert(1) file:///tmp/result'));
+  assert.doesNotMatch(html, /href="(?:javascript:|file:)|<script>bad/);
+  assert.equal((html.match(/<a href="https?:/gi) ?? []).length, 2);
+  const hidden = render(book({ 작업: [task({ 증거: proof })] }), at);
+  assert.doesNotMatch(hidden, /<b>증거<\/b>|example\.com/);
+});
+
+test('submitted evidence links leave trailing punctuation outside the address', () => {
+  const html = render(book({ 작업: [task({ 상태: '올림', 증거: '미리보기(https://a.example/c). 그리고 https://b.example/d, [https://c.example/e]' })] }), at);
+  assert.deepEqual(html.match(/<a href="[^"]+"/g), ['<a href="https://a.example/c"', '<a href="https://b.example/d"', '<a href="https://c.example/e"']);
+});
+
 test('deferred tasks fold with their details and older entries keep their reason', () => {
   const html = section(render(book({ 작업: [
     task({ 번호: 'T-2', 제목: '나중에', 상태: '보류', 보류사유: '조건 대기', 보류구분: '미룸', 보류시각: '2026-11-24T01:00:00.000Z' }),
@@ -220,4 +255,30 @@ test('every command that writes the ledger rewrites harness/questions.html, and 
 test('the page has no outside files: no links, no stylesheets, no remote scripts', () => {
   const html = render(book({ 질문: [question()] }), at);
   assert.doesNotMatch(html, /<link |src=|https?:\/\//);
+});
+
+test('a choice with a picture shows it as a lazy image only when the server draws, and the static page writes the path as words without any token', () => {
+  const withPicture = [{ ...choices[0], 그림: 'shots/a b.png' }, choices[1]];
+  const asked = book({ 질문: [question({ 보기: withPicture }), check({ 보기: withPicture })] });
+  const url = (number, name) => `/image?token=T0K&q=${number}&choice=${encodeURIComponent(name)}`;
+  const drawn = render(asked, at, [], url);
+  assert.equal(drawn.match(/<img /g).length, 2, 'one in the permit card, one in the confirm card');
+  assert.match(drawn, /<img loading="lazy" alt="지운다" src="\/image\?token=T0K&amp;q=Q-1&amp;choice=%EC%A7%80%EC%9A%B4%EB%8B%A4">/);
+  assert.match(drawn, /\.option img\{display:block;max-width:100%;height:auto/);
+  assert.equal(drawn.match(/alt="둔다"/), null, 'a choice without a picture gets no image');
+  const plain = render(asked, at);
+  assert.doesNotMatch(plain, /<img |T0K|\/image\?/);
+  assert.match(plain, /그림: shots\/a b\.png/);
+  assert.equal(render(book({ 질문: [question()] }), at, [], url), render(book({ 질문: [question()] }), at), 'no picture: drawn the same');
+});
+
+test('the static page written to harness/questions.html has no image and no token', t => {
+  const dir = repo(t);
+  ok(dir, '추가', '일');
+  fs.mkdirSync(path.join(dir, 'shots'));
+  fs.writeFileSync(path.join(dir, 'shots/a.png'), 'x');
+  ok(dir, '질문', 'T-1', '열을 지울까요', '--행동', '삭제', '--설명', '열', '--보기', '지운다=사라진다|둔다=남는다', '--추천', '둔다', '--이유', '이유', '--그림', '지운다=shots/a.png');
+  const html = fs.readFileSync(pageFile(dir), 'utf8');
+  assert.doesNotMatch(html, /<img |token=/);
+  assert.match(html, /그림: shots\/a\.png/);
 });

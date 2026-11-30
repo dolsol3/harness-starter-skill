@@ -26,18 +26,18 @@ const startTask = (dir, title) => {
   return id;
 };
 
-test('with no 진행중 task the stop passes silently', t => {
+test('an empty ledger passes, but a ready task is announced with no 진행중 task', t => {
   const dir = repo(t);
   const empty = stop(dir, stopInput(dir, false));
   assert.equal(empty.status, 0, empty.stderr);
   assert.equal(empty.stdout, '');
-  ok(dir, '추가', '할일만');
+  const id = ok(dir, '추가', '할일만', '--영역', 'src/one', '--확인방법', 'npm test').match(/T-\d+/)[0];
   const todo = stop(dir, stopInput(dir, false));
-  assert.equal(todo.status, 0, todo.stderr);
-  assert.equal(todo.stdout, '', 'a 할일 task is not being worked on');
+  assert.match(contextOf(todo), new RegExp(`지금 할 일: ${id}: 시작·물레방아`));
+  assert.doesNotMatch(contextOf(todo), /진행중 작업/);
 });
 
-test('with a 진행중 task the stop asks once for a short reason, without telling Claude to go on working', t => {
+test('with 진행중 tasks the stop keeps the short reason', t => {
   const dir = repo(t);
   const ids = [startTask(dir, '하나'), startTask(dir, '둘')];
   const result = stop(dir, stopInput(dir, false));
@@ -47,16 +47,47 @@ test('with a 진행중 task the stop asks once for a short reason, without telli
   assert.equal(output.hookEventName, 'Stop');
   for (const id of ids) assert.match(output.additionalContext, new RegExp(id));
   assert.match(output.additionalContext, /왜 멈추는지 짧게 설명/);
-  assert.match(output.additionalContext, /설명한 뒤에는 멈춰도 된다/);
-  assert.doesNotMatch(output.additionalContext, /다음 작업|계속|이어서|시작하/);
 });
 
-test('once Claude is already continuing because of a stop hook it passes, so there is no loop', t => {
+test('the same task set passes and changed IDs or statuses wake it even with stop_hook_active', t => {
   const dir = repo(t);
-  startTask(dir, '하나');
-  const result = stop(dir, stopInput(dir, true));
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, '');
+  const id = startTask(dir, '하나');
+  assert.match(contextOf(stop(dir, stopInput(dir, true))), /진행중 작업/);
+  assert.equal(stop(dir, stopInput(dir, false)).stdout, '');
+  assert.equal(stop(dir, stopInput(dir, true)).stdout, '');
+  ok(dir, '기록', id, '상태와 무관한 기록', '--설명', '내용만 바뀜', '--이유', '반복 방지 확인');
+  assert.equal(stop(dir, stopInput(dir, false)).stdout, '', 'records do not change the task set');
+  const second = startTask(dir, '둘');
+  assert.match(contextOf(stop(dir, stopInput(dir, true))), new RegExp(second));
+  ok(dir, '보류', second, '--사유', '나중에');
+  const changed = contextOf(stop(dir, stopInput(dir, true)));
+  assert.match(changed, new RegExp(id));
+  assert.doesNotMatch(changed, new RegExp(second));
+  assert.equal(stop(dir, stopInput(dir, false)).stdout, '');
+});
+
+test('a stopped task resumes after status changes without a separate resume record', t => {
+  const dir = repo(t);
+  const id = startTask(dir, '멈춘 일');
+  const second = startTask(dir, '다른 일');
+  ok(dir, '기록', id, '물레방아 멈춤', '--설명', '고치기 상한', '--이유', '세 번 실패');
+  assert.match(contextOf(stop(dir, stopInput(dir, false))), /고치기 상한.*다시하기/);
+  assert.equal(stop(dir, stopInput(dir, true)).stdout, '');
+  ok(dir, '보류', id, '--사유', '다음으로');
+  assert.match(contextOf(stop(dir, stopInput(dir, false))), new RegExp(second));
+  ok(dir, '시작', id);
+  assert.match(contextOf(stop(dir, stopInput(dir, true))), /고치기 상한.*다시하기/);
+  assert.equal(stop(dir, stopInput(dir, true)).stdout, '');
+});
+
+test('a lone task held and restarted is caught again', t => {
+  const dir = repo(t);
+  const id = startTask(dir, '혼자 일');
+  assert.match(contextOf(stop(dir, stopInput(dir, false))), new RegExp(id));
+  ok(dir, '보류', id, '--사유', '잠깐');
+  assert.equal(stop(dir, stopInput(dir, true)).stdout, '');
+  ok(dir, '시작', id);
+  assert.match(contextOf(stop(dir, stopInput(dir, true))), new RegExp(id));
 });
 
 const ANSWER = '새 답 1개(Q-1 답함). 메인은 node harness/backlog.mjs 질문목록 --상태 답함(고칠것은 --상태 고칠것)으로 읽는다';
@@ -83,15 +114,12 @@ test('an unread answer is told at every stop until 질문목록 reads it, joined
 
   const id = startTask(dir, '둘');
   const lines = contextOf(stop(dir, stopInput(dir, false))).split('\n');
-  assert.equal(lines.length, 2);
-  assert.match(lines[0], new RegExp(`^진행중 작업: ${id}\\. .*설명한 뒤에는 멈춰도 된다\\.$`));
-  assert.equal(lines[1], ANSWER);
-  assert.doesNotMatch(lines.join('\n'), /다음 작업|계속|이어서|시작하/);
-  assert.equal(stop(dir, stopInput(dir, true)).stdout, '', 'stop_hook_active passes even with both');
+  assert.match(lines[0], new RegExp(`^진행중 작업: ${id}\\. .*왜 멈추는지 짧게 설명`));
+  assert.equal(lines.at(-1), ANSWER);
+  assert.equal(contextOf(stop(dir, stopInput(dir, true))), ANSWER, 'unread answers survive repeated task sets');
 
   ok(dir, '질문목록', '--상태', '답함');
-  assert.doesNotMatch(contextOf(stop(dir, stopInput(dir, false))), /새 답/, 'only the 진행중 reason is left');
-  assert.equal(contextOf(stop(dir, stopInput(dir, false))).split('\n').length, 1);
+  assert.equal(stop(dir, stopInput(dir, false)).stdout, '', 'the task set has not changed and the answer was read');
 });
 
 test('once read with no 진행중 task the stop is silent again', t => {

@@ -28,6 +28,16 @@ test('질문 records a question for a task and shows it in the list and in the t
   assert.match(ok(dir, ...ask('T-1', '또 하나')), /^허락: Q-2 /);
 });
 
+test('질문 --그림 stores the picture path and refuses a bad one under the 질문 header', t => {
+  const dir = repo(t);
+  ok(dir, '추가', '일');
+  fs.writeFileSync(path.join(dir, 'a.png'), 'x');
+  ok(dir, ...ask('T-1', '그림 질문', { 그림: '둔다=a.png' }));
+  assert.deepEqual(ledgerOf(dir).질문[0].보기, [{ 이름: '지운다', 결과: '열이 사라진다' }, { 이름: '둔다', 결과: '그대로 남는다', 그림: 'a.png' }]);
+  assert.match(refused(dir, ...ask('T-1', '나쁜 그림', { 그림: '둔다=none.png' })), /질문 거절: 그림 none.png 파일이 없다/);
+  assert.equal(ledgerOf(dir).질문.length, 1);
+});
+
 test('질문 refuses when something the page needs is missing or wrong, and leaves the ledger as it was', t => {
   const dir = repo(t);
   ok(dir, '추가', '일');

@@ -78,6 +78,15 @@ test('specPrompt: 읽기 전용이라 asks·specText로 돌려받고 일감 목�
   assert.ok(text.indexOf('planner 본문 끝') < text.indexOf('T-9'));
 });
 
+test('할 일 적기 지시문: 본체와 워크플로 사본 모두 [대기]가 아닌 질문 줄을 빼고 이미 있는 확인을 다시 묻지 않게 한다', t => {
+  const workflow = fs.readFileSync(new URL('../templates/workflows/mullebanga.js', import.meta.url), 'utf8');
+  for (const text of [specPrompt(rootWith(t), 'T-9'), workflow]) {
+    assert.ok(text.includes('`[대기]`가 아닌 질문 줄(`확인중` 등)은 pendingQuestions에 넣지 않'));
+    assert.ok(text.includes('같은 작업에 이미 있는 확인은 다시 묻지 않고 그 답이나 추천을 따른다'));
+    assert.ok(text.includes('문서 구분 줄(`--- docs/tasks/<번호>.md ---`)이 없어 잘렸으면 질문 줄을 다 못 읽었으니 outcome 실험 필요와 그 까닭(reason)을 돌려준다'));
+  }
+});
+
 test('나머지 지시문: 작업 번호와 해당 역할 본문이 있다', t => {
   const root = rootWith(t);
   const cases = [

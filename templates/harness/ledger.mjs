@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const 종류 = ['기능', '수정'];
+const 종류 = ['기능', '수정', '콘텐츠', '내보내기'];
 const 채울수있는칸 = ['영역', '확인방법', '원인', '방향', '모델', '깊이'];
 
 function git(args) {

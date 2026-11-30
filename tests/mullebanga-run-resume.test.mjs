@@ -29,7 +29,7 @@ test('이어 가기: 확인 실패로 커밋 없이 남은 변경은 만들기 �
   const s = setup(t);
   s.scenario({ 'T-1': { build: [{ write: { 'impl.txt': 'impl\n', FAIL: 'x' } }], fix: [{}, {}, {}, { write: { FAIL: null } }] } });
   const [first] = (await s.run(['--도구', 'codex', 'T-1'])).json;
-  assert.deepEqual([first.stopped, first.fixes, first.commit, first.checkPassed], [undefined, 3, null, false]);
+  assert.deepEqual([first.stopped, first.fixes, first.commit, first.checkPassed], [true, 3, null, false]);
   const ciLines = () => fs.readFileSync(`${s.calls}.ci`, 'utf8').split('\n').filter(Boolean);
   const seen = ciLines().length;
   const [task] = (await s.run(['--도구', 'codex', 'T-1'])).json;
@@ -81,11 +81,36 @@ test('이어 가기: 할 일 적기를 다시 부르지 않아 기록이 겹치�
   const asks = [{ kind: '기록', title: '이름을 정했다', option: '', description: '설명', choices: '', recommend: '', reason: '이유' }];
   s.scenario({ 'T-1': { spec: [{ payload: { outcome: '썼음', asks, specText: '## 끝 기준\n\n1. 된다\n' } }], review: evidenceLater } });
   stoppedAt((await s.run(['--도구', 'codex', 'T-1'])).json[0], '증거 부족');
-  const records = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'harness/backlog.json'), 'utf8')).처리함.length;
-  assert.equal(records(), 1);
+  const records = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'harness/backlog.json'), 'utf8')).처리함;
+  const before = records();
+  assert.equal(before.filter(record => record.제목 === '이름을 정했다').length, 1);
+  assert.equal(before.filter(record => record.제목.startsWith('물레방아 멈춤(올림):')).length, 1);
+  assert.equal(before.length, 3);
   assert.equal((await s.run(['--도구', 'codex', 'T-1'])).json[0].raised, true);
-  assert.equal(records(), 1);
+  assert.deepEqual(records().slice(0, -1), before);
+  assert.equal(records().at(-1).제목, '물레방아 재개');
   assert.equal(stages(s).filter(stage => stage === 'spec').length, 1);
+});
+
+test('재개 기록: 브랜치가 없어도 이전 멈춤 뒤 도구를 부르기 전에 재개를 남긴다', async t => {
+  const s = setup(t);
+  s.ledger('기록', 'T-1', '물레방아 멈춤(할 일 적기): 실패', '--설명', '실패', '--이유', '시험');
+  s.scenario({ 'T-1': { spec: [{ ledger: { cwd: s.dir, args: ['기록', 'T-1', '할 일 적기 시작', '--설명', '도구 호출됨', '--이유', '시험'] } }] } });
+  assert.equal((await s.run(['--도구', 'codex', 'T-1'])).json[0].raised, true);
+  const records = JSON.parse(fs.readFileSync(path.join(s.dir, 'harness/backlog.json'), 'utf8')).처리함;
+  assert.deepEqual(records.map(record => record.제목), ['물레방아 멈춤(할 일 적기): 실패', '물레방아 재개', '할 일 적기 시작']);
+});
+
+test('재개 기록: 저장하지 못하면 도구를 부르지 않고 실패를 알린다', async t => {
+  const s = setup(t);
+  const file = path.join(s.dir, 'harness/backlog.mjs');
+  const source = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, source.replace('\n', '\nif (process.argv[2] === "기록" && process.argv[4] === "물레방아 재개") { console.error("재개 저장 실패 시험"); process.exit(1); }\n'));
+  stoppedAt((await s.run(['--도구', 'codex', 'T-1'])).json[0], '재개 기록 실패: 재개 저장 실패 시험');
+  assert.deepEqual(stages(s), []);
+  const records = JSON.parse(fs.readFileSync(path.join(s.dir, 'harness/backlog.json'), 'utf8')).처리함;
+  assert.equal(records.length, 1);
+  assert.match(records[0].제목, /^물레방아 멈춤/);
 });
 
 test('이어 가기: 사람이 올린 허락 질문이 대기 중이면 브랜치와 작업 폴더를 건드리지 않고 멈춘다', async t => {

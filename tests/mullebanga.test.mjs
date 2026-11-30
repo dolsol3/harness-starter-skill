@@ -39,6 +39,7 @@ async function run({ args, picked = ['T-5'], checks = [], reviews = [], tool = '
     '다른 도구 검토': () => ({ tool, findings: [] }),
     '고치기': () => ({ commit: `c${calls.length}` }),
     '올림': () => ({ raised: true, output: '올림: ok' }),
+    '멈춤 기록': () => ({ recorded: true, output: '기록: ok' }),
   };
   // label에서 작업 번호부터 뒤를 떼면 단계 이름이 남는다. 그래서 '살피기 담당 맞춰보기'는 번갈아 보기의 '살피기 담당' 답을 타지 않는다.
   const agent = async (prompt, opts) => {
@@ -60,7 +61,7 @@ test('meta is a pure literal named 물레방아 whose phases are exactly the pha
   assert.match(valuesLeft, /^[\s{}[\],']*$/, 'meta may hold only literal strings, arrays and objects');
   assert.equal(meta.name, '물레방아');
   assert.ok(meta.description);
-  const { phases } = await run({ checks: [{ passed: false, failures: 'x' }] });
+  const { phases } = await run({ picked: ['T-5', 'T-6'], checks: [{ passed: false, failures: 'x' }], skipped: '만들기 담당 T-6' });
   assert.deepEqual(new Set(phases), new Set(meta.phases.map(entry => entry.title)));
 });
 
@@ -151,16 +152,16 @@ test('medium and low findings are not fixed: the task is raised and the findings
   assert.deepEqual(result[0].others, findings);
 });
 
-test('no prompt writes the ledger beyond 올림, apart from the planner asking 허락·확인 and logging 기록, or uses git -C; every step after building runs each command as one cd && line', async () => {
+test('no prompt writes the ledger beyond 올림, apart from the planner asking 허락·확인 and logging 기록 and 멈춤 기록 logging 기록 only, or uses git -C; every step after building runs each command as one cd && line', async () => {
   const { calls, result } = await run({ checks: [{ passed: false, failures: 'x' }], reviews: [[high('h')]] });
-  const resumedRun = await run({ args: ['T-1'], spec: { rejectedCommit: 'abc1234', rejectedReason: 'r' } });
-  for (const { prompt, agentType, label } of [...calls, ...resumedRun.calls]) {
+  const [resumedRun, stoppedRun] = await Promise.all([run({ args: ['T-1'], spec: { rejectedCommit: 'abc1234', rejectedReason: 'r' } }), run({ args: ['T-1'], checks: [{ timedOut: true, passed: false, failures: 'sleep' }] })]);
+  for (const { prompt, agentType, phase, label } of [...calls, ...resumedRun.calls, ...stoppedRun.calls]) {
     assert.doesNotMatch(prompt, ledgerCommand('추가|시작|완료|반려|다시하기|답|질문|처리함'), label);
-    if (agentType !== 'planner') assert.doesNotMatch(prompt, ledgerCommand('허락|확인|기록'), label);
+    if (agentType !== 'planner') assert.doesNotMatch(prompt, ledgerCommand(phase === '멈춤 기록' ? '허락|확인|올림' : '허락|확인|기록'), label);
     assert.doesNotMatch(prompt, /git -C/, label);
   }
-  const planner = calls.find(call => call.agentType === 'planner');
-  for (const name of ['허락', '확인', '기록']) assert.match(planner.prompt, ledgerCommand(name));
+  for (const name of ['허락', '확인', '기록']) assert.match(calls.find(call => call.agentType === 'planner').prompt, ledgerCommand(name));
+  assert.match(stoppedRun.calls.find(call => call.phase === '멈춤 기록').prompt, ledgerCommand('기록'), 'the stop path runs and its recorder logs 기록');
   assert.match('`node harness/backlog.mjs 완료`', ledgerCommand('완료'), 'a command closed by a backtick is still caught');
   const steps = calls.filter(call => ['돌려보기', '번갈아 보기', '고치기', '올림'].includes(call.phase));
   assert.deepEqual(new Set(steps.map(call => call.label.split(' ')[0])), new Set(['돌려보기', '살피기', '다른', '고치기', '올림']));
@@ -171,11 +172,11 @@ test('no prompt writes the ledger beyond 올림, apart from the planner asking �
   assert.doesNotMatch(body, /Date\.now|Math\.random|new Date\(\)|\bimport\b|\brequire\(/);
 });
 
-test('맞춰보기 and 번갈아 보기 살피기 담당 run on opus medium, 돌려보기 and 고르기 on haiku medium, 올림 on sonnet low, the rest on sonnet medium', async () => {
-  const { calls } = await run({ checks: [{ passed: false, failures: 'x' }] });
+test('맞춰보기 and 번갈아 보기 살피기 담당 run on opus medium, 돌려보기 and 고르기 on haiku medium, 올림 and 멈춤 기록 on sonnet low, the rest on sonnet medium', async () => {
+  const { calls } = await run({ picked: ['T-5', 'T-6'], checks: [{ passed: false, failures: 'x' }], skipped: '만들기 담당 T-6' });
   const resumed = (await run({ args: ['T-1'], spec: { rejectedCommit: 'abc1234', rejectedReason: 'r' } })).calls.find(call => call.label.includes('이어 고치기'));
   assert.deepEqual(new Set(calls.map(call => call.phase)), new Set(meta.phases.map(entry => entry.title)));
-  for (const { agentType, model, effort, label } of [...calls, resumed]) assert.deepEqual({ model, effort }, label.startsWith('다른 도구 검토') ? { model: undefined, effort: undefined } : label.startsWith('올림') ? { model: 'sonnet', effort: 'low' } : /^(작업 고르기|돌려보기)/.test(label) ? { model: 'haiku', effort: 'medium' } : { model: agentType === 'reviewer' ? 'opus' : 'sonnet', effort: 'medium' }, label);
+  for (const { agentType, model, effort, label } of [...calls, resumed]) assert.deepEqual({ model, effort }, label.startsWith('다른 도구 검토') ? { model: undefined, effort: undefined } : /^(올림|멈춤 기록)/.test(label) ? { model: 'sonnet', effort: 'low' } : /^(작업 고르기|돌려보기)/.test(label) ? { model: 'haiku', effort: 'medium' } : { model: agentType === 'reviewer' ? 'opus' : 'sonnet', effort: 'medium' }, label);
 });
 
 test('each task result names the task, worktree, both branches, commit, fixes and whether it was raised', async () => {
@@ -207,14 +208,13 @@ test('a returned review tool is named in 올림 with --검토; a skipped review 
 test('a task whose agent was skipped comes back as stopped by number, and the other tasks still finish', async () => {
   const { result } = await run({ args: ['T-1', 'T-2'], skipped: '살피기 담당 T-1 1번째' });
   assert.deepEqual(result[0], { id: 'T-1', stopped: true });
-  assert.equal(result[1].id, 'T-2');
-  assert.equal(result[1].raised, true);
+  assert.deepEqual([result[1].id, result[1].raised], ['T-2', true]);
 });
 
 test('a skipped implementer stops its task before any check, review or 올림 runs', async () => {
   const { calls, result } = await run({ args: ['T-1'], skipped: '만들기 담당 T-1' });
-  assert.deepEqual(result, [{ id: 'T-1', stopped: true }]);
-  assert.deepEqual(calls.map(call => call.phase), ['할 일 적기', '맞춰보기', '만들기']);
+  assert.deepEqual([result[0].id, result[0].stopped, /만들기 단계에서 멈춤/.test(result[0].reason)], ['T-1', true, true]);
+  assert.deepEqual(calls.map(call => call.phase), ['할 일 적기', '맞춰보기', '만들기', '멈춤 기록']);
 });
 
 test('the planner (no isolation) and the reviewer check the spec before the implementer; a spec that already has 끝 기준 is skipped, not written', async () => {
@@ -239,7 +239,7 @@ test('the planner writes docs/tasks/T-N.md in the main folder, keeps the user wo
   assert.match(prompt, /지우거나 바꾸는 일.*약속.*배포·발송·게시.*돈.*지키는 장치.*backlog\.mjs 허락 T-3.*--행동 .*그 작업은 멈춘다/);
   assert.match(prompt, /문서끼리 말이 달라.*개인정보.*새 의존성.*아키텍처.*backlog\.mjs 확인 T-3.*--까닭 문서충돌\|실데이터\|구조변경.*그 작업은 멈추지 않는다/);
   assert.match(prompt, /그 밖의 결정.*backlog\.mjs 기록 T-3/);
-  assert.doesNotMatch(prompt, /다시 묻지/);
+  assert.doesNotMatch(prompt, /사용자가 이미 정한 것.*다시 묻지/);
   assert.match(prompt, /`반려: <커밋> <사유>` 줄/);
 });
 
@@ -247,7 +247,7 @@ test('a spec review with a high or medium finding stops the task before the impl
   const failed = [{ passed: false, findings: [high('사용자 원래 말 절 없음')] }, { passed: true, findings: [{ level: '중간', text: '출처 없음' }] }];
   for (const specReview of failed) {
     const { calls, result } = await run({ args: ['T-1'], specReview });
-    assert.deepEqual(calls.map(call => call.phase), ['할 일 적기', '맞춰보기']);
+    assert.deepEqual(calls.map(call => call.phase), ['할 일 적기', '맞춰보기', '멈춤 기록']);
     assert.equal(result[0].stopped, true);
     assert.match(result[0].reason, /맞춰보기 실패/);
     assert.deepEqual(result[0].specReview, specReview);
@@ -261,10 +261,10 @@ test('a spec review with a high or medium finding stops the task before the impl
 
 test('a spec step that stops for 허락 or an experiment runs no spec review or implementer and comes back with its reason, not null', async () => {
   for (const outcome of ['허락', '실험 필요']) {
-    const { calls, result } = await run({ args: ['T-1'], spec: { outcome, reason: '배포를 묻는다' } });
-    assert.deepEqual(calls.map(call => call.phase), ['할 일 적기']);
+    const { calls, result } = await run({ args: ['T-1'], spec: { outcome, reason: '배포를 묻는다', pendingQuestions: outcome === '허락' ? ['Q-1 [대기] T-1 배포'] : [] } });
+    assert.deepEqual(calls.map(call => call.phase), ['할 일 적기', '멈춤 기록']);
     assert.deepEqual(Object.keys(result[0]).sort(), ['id', 'reason', 'spec', 'stopped']);
-    assert.match(result[0].reason, new RegExp(`${outcome}.*배포를 묻는다`));
+    assert.match(result[0].reason, new RegExp(`${outcome === '허락' ? '\\[대기\\]' : outcome}.*배포를 묻는다`));
     assert.equal(result[0].spec.outcome, outcome);
   }
 });
@@ -278,7 +278,7 @@ test('a rejected task is fixed on its rejected ai/ branch by an implementer with
   assert.equal(result[0].resumed, true);
   assert.equal(result[0].raised, true);
   const lost = await run({ args: ['T-1'], spec, resumed: { stopReason: 'ai/ 브랜치가 없다' } });
-  assert.deepEqual(lost.calls.map(call => call.phase), ['할 일 적기', '맞춰보기', '만들기']);
+  assert.deepEqual(lost.calls.map(call => call.phase), ['할 일 적기', '맞춰보기', '만들기', '멈춤 기록']);
   assert.equal(lost.result[0].stopped, true);
   assert.match(lost.result[0].reason, /ai\/ 브랜치가 없다/);
 });
@@ -286,7 +286,7 @@ test('a rejected task is fixed on its rejected ai/ branch by an implementer with
 test('a task rerun while its question still waits stops at the spec step even though the spec already has 끝 기준', async () => {
   const waiting = 'Q-1 [대기] T-1 외부발행 배포할까  (추천: 가)';
   const { calls, result } = await run({ args: ['T-1'], spec: { outcome: '건너뜀', pendingQuestions: [waiting] } });
-  assert.deepEqual(calls.map(call => call.phase), ['할 일 적기']);
+  assert.deepEqual(calls.map(call => call.phase), ['할 일 적기', '멈춤 기록']);
   assert.equal(result[0].stopped, true);
   assert.match(result[0].reason, /답을 기다리는 질문.*Q-1 \[대기\]/);
   const lines = calls[0].prompt.split('\n');

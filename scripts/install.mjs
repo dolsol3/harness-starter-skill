@@ -31,7 +31,7 @@ const LEDGER = 'harness/backlog.json';
 const UNTRACKED = [LEDGER, `${LEDGER}.tmp`, 'harness/backlog.lock', 'harness/questions.html', 'harness/serve.json', 'harness/serve.json.tmp', 'harness/serve.log', '.claude/worktrees/'];
 // 도구별 "파일을 고친 직후" 훅: 설정 파일, 편집 도구 이름, 훅 항목을 넣을 자리(공식 문서 2026-10-06).
 // guard는 "도구를 쓰기 전" 훅(일감 목록을 설치할 때만). 이름은 도구마다 다르다(공식 문서와 직접 시험 2026-10-10).
-// stop은 Claude Code가 멈추려 할 때 진행중 작업이 있으면 이유를 설명하게 하는 훅(일감 목록을 설치할 때만). Stop은 matcher를 받지 않는다.
+// stop은 멈추려 할 때 다음 일을 알리는 훅(일감 목록을 설치할 때만). Stop은 matcher를 받지 않는다.
 // Codex: apply_patch(편집)·Bash. 읽기 전용 도구가 없어 일감 목록 읽기는 Bash 명령 글로만 거른다. Antigravity: 편집 셋·run_command·view_file.
 const HOOK_CLAUDE = { matcher: 'Edit|Write|MultiEdit', command: `node "$CLAUDE_PROJECT_DIR/${CHECK}" --hook`, guard: { matcher: 'Read|Edit|Write|MultiEdit|Bash', command: `node "$CLAUDE_PROJECT_DIR/${GUARD}" --hook` }, stop: `node "$CLAUDE_PROJECT_DIR/${STOP}"` };
 const HOOKS = {
@@ -42,6 +42,7 @@ const HOOKS = {
     matcher: 'apply_patch|Edit|Write',
     command: `node ${CHECK} --hook`,
     guard: { matcher: 'apply_patch|Bash', command: `node ${GUARD} --hook` },
+    stop: `node ${STOP}`,
   },
   'antigravity-hook': {
     rel: '.agents/hooks.json',
@@ -201,7 +202,7 @@ function planBacklog(target, upgrade) {
   const now = read(path.join(target, exclude));
   const kept = now && !now.endsWith('\n') ? `${now}\n` : (now ?? '');
   const missing = UNTRACKED.filter(line => !now?.split('\n').includes(line));
-  const files = ['backlog', 'ledger', 'questions', 'page', 'patch', 'serve', 'stop', 'mullebanga', 'mullebanga-call', 'mullebanga-git', 'mullebanga-prompts', 'mullebanga-review', 'mullebanga-steps', 'mullebanga-model', 'mullebanga-policy', 'mullebanga-stats', 'mullebanga-direct'].map(name => `harness/${name}.mjs`);
+  const files = ['backlog', 'ledger', 'questions', 'page', 'patch', 'serve', 'stop', 'mullebanga', 'mullebanga-call', 'mullebanga-git', 'mullebanga-prompts', 'mullebanga-review', 'mullebanga-steps', 'mullebanga-model', 'mullebanga-policy', 'mullebanga-stats', 'mullebanga-direct', 'mullebanga-next'].map(name => `harness/${name}.mjs`);
   return [
     ...[...files, GUARD].map(rel => planCopy(target, rel, rel, upgrade)),
     missing.length ? decide(exclude, now, `${kept}${missing.join('\n')}\n`) : { rel: exclude, action: 'same' },

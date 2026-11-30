@@ -21,6 +21,63 @@ console.log('summary-pass-' + n);
 `;
 const build = { write: { 'impl.txt': '0', 'proof.mjs': proof }, payload: { summary: 'MODEL-CLAIM' } };
 
+test('여러 줄 작업 확인방법도 작업 워크트리에서 실행하고 양쪽 살피기에 실제 결과를 넘긴다', async t => {
+  const taskCheck = '작업 결과를 확인한다\n`node task-proof.mjs`\n`node task-last.mjs`';
+  const s = setup(t, { checkLine, taskCheck });
+  const taskProof = "import fs from 'node:fs';\nconsole.log('task-pass-' + fs.readFileSync('impl.txt', 'utf8'));\nconsole.log(process.cwd());\n";
+  s.scenario({ 'T-1': { build: [{ write: { ...build.write, 'task-proof.mjs': taskProof, 'task-last.mjs': "console.log('last-pass');\n" } }] } });
+  const [task] = (await s.run(args)).json;
+  assert.equal(task.raised, true);
+  const evidence = record(reviewCalls(s)[0]);
+  assert.deepEqual(evidence, { commit: task.commit, checks: [
+    { command: 'node proof.mjs', exitCode: 0, output: 'summary-pass-1', truncated: false },
+    { command: 'node task-proof.mjs', exitCode: 0, output: `task-pass-1\n${task.worktree}`, truncated: false },
+    { command: 'node task-last.mjs', exitCode: 0, output: 'last-pass', truncated: false },
+  ] });
+  const other = s.called().find(call => call.ph === 'start' && call.stage === 'other');
+  assert.deepEqual(record(other), evidence);
+});
+
+for (const first of [true, false]) test(`여러 줄 백틱 확인방법의 ${first ? '첫째' : '둘째'} 명령 실패도 성공 증거·검토·커밋을 만들지 않는다`, async t => {
+  const commands = first ? ['node task-proof.mjs', 'node task-pass.mjs'] : ['node task-pass.mjs', 'node task-proof.mjs'];
+  const taskCheck = commands.map(command => '`' + command + '`').join('\n');
+  const s = setup(t, { taskCheck });
+  s.scenario({ 'T-1': { build: [{ write: { 'impl.txt': '0', 'task-pass.mjs': "console.log('first-pass');\n", 'task-proof.mjs': "console.error('task-failed');\nprocess.exit(7);\n" } }] } });
+  const [task] = (await s.run(args)).json;
+  assert.deepEqual([task.checkPassed, task.raised, task.commit, task.fixes], [false, false, null, 3]);
+  assert.match(task.checkFailures, /node task-proof\.mjs \(종료 코드 7\)\ntask-failed/);
+  assert.equal(reviewCalls(s).length, 0);
+  assert.ok(!s.called().some(call => call.stage === 'other'));
+  assert.equal(s.git('rev-list', '--count', 'main..ai/T-1'), '0');
+});
+
+test('빈 칸·문장·백틱 없는 명령 줄은 영역 명령만 실행하고 백틱을 벗긴 같은 명령은 한 번만 실행한다', async t => {
+  for (const taskCheck of ['', '시험', '설치 화면을 직접 확인한다', 'Open the install screen', 'grep -n README SKILL.md에 72줄만 남는다', 'node task-missing.mjs 상태 조합별 기대값', '`node --test x`가 통과한다', '`node proof.mjs`']) await t.test(taskCheck || '빈 칸', async t => {
+    const s = setup(t, { checkLine, taskCheck });
+    s.scenario({ 'T-1': { build: [build] } });
+    const [task] = (await s.run(args)).json;
+    assert.equal(task.raised, true);
+    assert.equal(task.fixes, 0);
+    assert.deepEqual(record(reviewCalls(s)[0]).checks, [{ command: 'node proof.mjs', exitCode: 0, output: 'summary-pass-1', truncated: false }]);
+    assert.equal(s.git('show', `${task.commit}:impl.txt`), '1');
+  });
+});
+
+test('백틱 확인방법은 명령 치환 없이 실행하고 실제 출력만 증거로 넘긴다', async t => {
+  const s = setup(t, { taskCheck: '`node -e "console.log(123)"`' });
+  const [task] = (await s.run(args)).json;
+  assert.deepEqual([task.checkPassed, task.fixes, task.raised], [true, 0, true]);
+  assert.deepEqual(record(reviewCalls(s)[0]).checks.at(-1), { command: 'node -e "console.log(123)"', exitCode: 0, output: '123', truncated: false });
+});
+
+test('명시한 백틱 명령의 실행 파일이 없으면 실제 실패로 남긴다', async t => {
+  const s = setup(t, { taskCheck: '`harness-missing-check-command`' });
+  const [task] = (await s.run(args)).json;
+  assert.deepEqual([task.checkPassed, task.fixes, task.raised], [false, 3, false]);
+  assert.match(task.checkFailures, /harness-missing-check-command \(종료 코드 127\)/);
+  assert.equal(reviewCalls(s).length, 0);
+});
+
 test('최종 JSON은 실제 성공 검토 도구와 시도별 tool/ok만 보존한다', async t => {
   for (const fallback of [false, true]) await t.test(fallback ? '폴백 성공' : '첫 도구 성공', async t => {
     const s = setup(t);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 일감 목록 명령. 일감 목록 파일(harness/backlog.json)은 이 명령으로만 읽고 쓴다.
 //
-//   node harness/backlog.mjs 추가 "제목" [--종류 기능|수정] [--고칠곳|--영역 a,b] [--확인방법 "…"] [--먼저할일|--선행 T-1,T-2] [--원인 "…"] [--방향 "…"] [--모델 이름] [--깊이|--추론 단계]
+//   node harness/backlog.mjs 추가 "제목" [--종류 기능|수정|콘텐츠|내보내기] [--고칠곳|--영역 a,b] [--확인방법 "…"] [--먼저할일|--선행 T-1,T-2] [--원인 "…"] [--방향 "…"] [--모델 이름] [--깊이|--추론 단계]
 //   node harness/backlog.mjs 목록 [--상태 할일|진행중|보류|올림|완료]
 //   node harness/backlog.mjs 다음                      지금 시작할 수 있는 첫 작업
 //   node harness/backlog.mjs 바로할일 (또는 준비)      지금 같이 시작해도 되는 작업(고칠곳이 겹치지 않는 것)과 미룬 이유
@@ -16,6 +16,7 @@
 //                                                      허락받고 나서 할 일을 묻는다. 답을 기다리는 동안 그 작업만 시작·올림·완료를 하지 못한다
 //   node harness/backlog.mjs 확인 T-1 "제목" --까닭 문서충돌|실데이터|구조변경 --설명 "…" --보기 "…" --추천 이름 --이유 "…"
 //                                                      추천대로 진행하며 묻는다. 작업은 멈추지 않고, 3일 안에 답이 없으면 확정되며, 추천과 다른 답은 고칠것이 된다
+//                                                      허락·확인(옛 질문)은 --그림 "이름=경로|이름=경로"로 보기마다 프로젝트 안 그림(png·jpg·jpeg·gif·webp) 경로를 붙일 수 있다
 //   node harness/backlog.mjs 기록 T-1 "제목" --설명 "…" --이유 "…"   허락·확인에 들지 않아 AI가 정한 일을 적어 둔다
 //   node harness/backlog.mjs 질문목록 [--상태 대기|확인중|확정|고칠것|답함|반영함]   질문 보기(기본은 답을 기다리는 것). 보여 준 질문의 새 답 표시를 지운다
 //   node harness/backlog.mjs 답 Q-1 이름|--직접 "글" [--만든시각 …]   사람의 답을 적는다. 만든 시각이 다르면(오래된 페이지의 답) 거절한다
@@ -44,6 +45,7 @@ import * as questions from './questions.mjs';
 import * as page from './page.mjs';
 import * as patch from './patch.mjs';
 import * as serve from './serve.mjs';
+import { nextAction } from './mullebanga-next.mjs';
 
 const config = JSON.parse(fs.readFileSync(fileURLToPath(new URL('config.json', import.meta.url)), 'utf8'));
 const 일감설정 = config.일감목록 ?? config.backlog ?? {};
@@ -87,13 +89,14 @@ async function waitAnswer(root, limit = '55', times) {
   const end = Date.now() + minutes * 60 * 1000;
   for (;;) {
     const book = ledger.load(root);
+    const finish = rows => [...rows, `지금 할 일: ${nextAction(book)?.text ?? '없음'}`];
     const notice = questions.answerNotice(book);
-    if (notice.length) return notice;
+    if (notice.length) return finish(notice);
     const waiting = book.질문.some(item => ['대기', '확인중'].includes(questions.shownState(item)));
-    if (count === null && !waiting) return ['기다릴 질문도 새 답도 없다'];
+    if (count === null && !waiting) return finish(['기다릴 질문도 새 답도 없다']);
     if (Date.now() >= end) {
-      if (count === null) return [`답 없이 지났다(${limit}분). 캐시 유지를 위해 --횟수 2로 다시 건다(하루 최대 26회)`];
-      return [count < 26 ? `캐시 유지(${limit}분, ${count}/26회): 다음은 --횟수 ${count + 1}로 다시 건다` : `답 없이 지났다(${limit}분, 26/26회 하루 상한). 다시 걸지 않는다`];
+      if (count === null) return finish([`답 없이 지났다(${limit}분). 캐시 유지를 위해 --횟수 2로 다시 건다(하루 최대 26회)`]);
+      return finish([count < 26 ? `캐시 유지(${limit}분, ${count}/26회): 다음은 --횟수 ${count + 1}로 다시 건다` : `답 없이 지났다(${limit}분, 26/26회 하루 상한). 다시 걸지 않는다`]);
     }
     await sleep(2000);
   }
@@ -176,15 +179,15 @@ const commands = {
   },
   허락: {
     writes: true,
-    options: ['행동', '설명', '보기', '추천', '이유'],
+    options: ['행동', '설명', '보기', '추천', '이유', '그림'],
     links: true,
-    run: ({ ledger: book, args: [id, title], values }) => asked(questions.permit(book, id, title, values)),
+    run: ({ root, ledger: book, args: [id, title], values }) => asked(questions.permit(book, id, title, { ...values, 루트: root })),
   },
   확인: {
     writes: true,
-    options: ['까닭', '설명', '보기', '추천', '이유'],
+    options: ['까닭', '설명', '보기', '추천', '이유', '그림'],
     links: true,
-    run: ({ ledger: book, args: [id, title], values }) => asked(questions.confirm(book, id, title, values)),
+    run: ({ root, ledger: book, args: [id, title], values }) => asked(questions.confirm(book, id, title, { ...values, 루트: root })),
   },
   기록: { writes: true, options: ['설명', '이유'], run: recorded },
   // 메인이 읽은 답의 새 답 표시를 지우려고 일감 목록을 쓴다. 지울 것이 없어도 쓴다.
@@ -225,9 +228,9 @@ const commands = {
   },
   질문: {
     writes: true,
-    options: ['행동', '까닭', '설명', '보기', '추천', '이유'],
+    options: ['행동', '까닭', '설명', '보기', '추천', '이유', '그림'],
     links: true,
-    run: ({ ledger: book, args: [id, title], values }) => asked(questions.ask(book, id, title, values)),
+    run: ({ root, ledger: book, args: [id, title], values }) => asked(questions.ask(book, id, title, { ...values, 루트: root })),
   },
   처리함: { writes: true, options: ['설명', '이유'], run: recorded },
   // 켜두기·끄기는 서버가 답할 때까지 기다리므로 줄을 약속(Promise)으로 돌려준다. 일감 목록은 쓰지 않는다.

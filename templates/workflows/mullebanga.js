@@ -11,6 +11,7 @@ export const meta = {
     { title: '번갈아 보기', detail: '살피기 담당과 다른 도구가 따로 본다' },
     { title: '고치기', detail: '돌려보기 실패나 높음 지적을 고친다(작업당 최대 3번)' },
     { title: '올림', detail: '돌려보기 통과이고 높음이 없으면 일감 목록에 올림을 적는다' },
+    { title: '멈춤 기록', detail: '멈추거나 올리지 못한 작업마다 일감 목록에 물레방아 멈춤 기록을 남긴다' },
   ],
 };
 
@@ -38,13 +39,11 @@ if (isCfgObj && args.자동모델?.사용) {
   return JSON.parse(result.output);
 }
 let modelCfg = isCfgObj ? { ...(args.단계모델 ?? args.agents ?? args.models) } : {};
-const mergeModels = next => {
-  if (next && typeof next === 'object') modelCfg = { ...modelCfg, ...next };
-};
+const mergeModels = next => { if (next && typeof next === 'object') modelCfg = { ...modelCfg, ...next }; };
 const stageModel = (key, spec) => {
   const [defModel, defEffort, ...aliases] = MODELS[key];
   const hit = [key, ...aliases].map(name => modelCfg[name]).find(val => val && typeof val === 'object');
-  const task = key === '만들기' || key === '고치기' ? spec : undefined;
+  const task = (key === '만들기' || key === '고치기') && (!spec?.taskTool || spec.taskTool === 'claude') ? spec : undefined; // 실행 도구가 claude라 다른 도구 몫의 작업별 값은 쓰지 않는다
   return { model: (task?.taskModel || undefined) ?? hit?.모델 ?? hit?.model ?? defModel, effort: (task?.taskEffort || undefined) ?? hit?.깊이 ?? hit?.추론 ?? hit?.effort ?? defEffort };
 };
 
@@ -60,14 +59,10 @@ const SPEC = schemaObj({
   pendingQuestions: { type: 'array', items: { type: 'string' }, description: '보기의 [대기] 질문 줄. 없으면 빈 목록' },
   taskModel: { type: 'string', description: '보기의 모델 줄 값. 없으면 빈 문자열' },
   taskEffort: { type: 'string', description: '보기의 깊이 줄 값. 없으면 빈 문자열' },
+  taskTool: { type: 'string', description: '보기의 `맡길곳 · 배정:` 값. 없으면 빈 문자열' },
   agents: { type: 'object' },
 }, ['outcome', 'reason', 'rejectedCommit', 'rejectedReason', 'pendingQuestions']);
-const BUILT = schemaObj({
-  worktree: { type: 'string', description: '워크트리 절대 경로(pwd)' },
-  worktreeBranch: { type: 'string', description: '처음 브랜치, worktree-wf_…' },
-  branch: { type: 'string', description: '만든 ai/… 브랜치' },
-  commit: { type: 'string', description: '마지막 커밋 해시' },
-});
+const BUILT = schemaObj({ worktree: { type: 'string', description: '워크트리 절대 경로(pwd)' }, worktreeBranch: { type: 'string', description: '처음 브랜치, worktree-wf_…' }, branch: { type: 'string', description: '만든 ai/… 브랜치' }, commit: { type: 'string', description: '마지막 커밋 해시' } });
 const RESUMED = schemaObj({ ...BUILT.properties, stopReason: { type: 'string', description: '브랜치나 워크트리를 찾거나 만들 수 없어 멈췄으면 이유. 고쳤으면 빈 문자열' } });
 const CHECKED = schemaObj({ timedOut: { type: 'boolean', description: '확인 명령이 시간 제한으로 중단되면 true, 종료 코드 실패는 false' }, passed: { type: 'boolean' }, failures: { type: 'string', description: '실패한 명령과 출력. 통과면 빈 문자열' }, executions: { type: 'array', description: '통과·실패 모두 실제 실행한 확인 명령의 증거', items: schemaObj({ command: { type: 'string' }, cwd: { type: 'string' }, exitCode: { type: ['integer', 'null'], description: '종료 코드. 시간 초과로 없으면 null' }, output: { type: 'string', description: '명령의 실제 출력' } }) } });
 const FINDING = schemaObj({ level: { type: 'string', enum: ['높음', '중간', '낮음'] }, text: { type: 'string' } });
@@ -76,6 +71,7 @@ const REVIEWED = schemaObj({ findings: { type: 'array', items: FINDING } });
 const OTHER_REVIEWED = schemaObj({ tool: { type: 'string', description: '검토한 도구 이름. 다른 도구가 없어 건너뛰었으면 빈 문자열' }, findings: { type: 'array', items: FINDING }, agentapiChanged: { type: 'boolean', description: '검토 뒤 진짜 홈 agentapi가 바뀌었으면 true. 아니면 false' } });
 const FIXED = schemaObj({ commit: { type: 'string', description: '고친 뒤 마지막 커밋 해시' } });
 const RAISED = schemaObj({ raised: { type: 'boolean', description: '올림 명령이 성공했는지' }, output: { type: 'string' } });
+const RECORDED = schemaObj({ recorded: { type: 'boolean', description: '기록 명령이 성공했는지' }, output: { type: 'string' } });
 
 const pickPrompt = () => [
   '물레방아가 돌릴 작업을 고른다. 고치지 않고 읽기만 한다.',
@@ -86,13 +82,13 @@ const pickPrompt = () => [
 // 물레방아 안의 일꾼은 대화를 못 본다. 그래서 메인이 작업 문서 맨 위에 적은 사용자 원래 말 절이 맞춰보기의 원문이다(사용자 결정 2026-10-12).
 const specPrompt = id => [
   `작업 ${id}의 할 일 적기를 맡는다. 먼저 \`node harness/backlog.mjs 보기 ${id}\`로 작업 문서와 일감 목록 칸을 읽는다. 출력이 잘리면(\`…줄 더 있다\` 안내가 보이면) 메인 폴더(\`git rev-parse --git-common-dir\`의 부모)의 \`docs/tasks/${id}.md\` 전체를 읽는다. \`harness/config.json\`에 \`단계모델\`(또는 \`agents\`)이 있으면 함께 읽어 \`agents\`로 돌려준다.`,
-  '`보기` 출력에 `반려: <커밋> <사유>` 줄이 있으면 마지막 반려 줄의 커밋과 사유를 돌려준다. 없으면 둘 다 빈 문자열이다. `모델: <값>`·`깊이: <값>` 줄이 있으면 각각 `taskModel`·`taskEffort`로 돌려준다(없으면 빈 문자열). 아래 어느 경우든 돌려준다.',
-  '`보기` 출력의 `질문: … [대기] …` 줄(답을 기다리는 질문)을 그대로 pendingQuestions로 돌려준다. 하나라도 있으면 끝 기준을 보기 전에 멈춘다: 작업 문서를 쓰지 않고 새 질문도 하지 않고 허락으로 돌려준다.',
+  '`보기` 출력에 `반려: <커밋> <사유>` 줄이 있으면 마지막 반려 줄의 커밋과 사유를 돌려준다. 없으면 둘 다 빈 문자열이다. `모델: <값>`·`깊이: <값>` 줄이 있으면 각각 `taskModel`·`taskEffort`로, `맡길곳 · 배정: <값>`의 값은 `taskTool`로 돌려준다(없으면 빈 문자열). 아래 어느 경우든 돌려준다.',
+  '`보기` 출력의 `질문: … [대기] …` 줄(답을 기다리는 질문)을 그대로 pendingQuestions로 돌려준다. 하나라도 있으면 끝 기준을 보기 전에 멈춘다: 작업 문서를 쓰지 않고 새 질문도 하지 않고 허락으로 돌려준다. `[대기]`가 아닌 질문 줄(`확인중` 등)은 pendingQuestions에 넣지 않고 멈출 까닭으로 삼지 않는다. 같은 작업에 이미 있는 확인은 다시 묻지 않고 그 답이나 추천을 따른다. `보기` 출력에 문서 구분 줄(`--- docs/tasks/<번호>.md ---`)이 없어 잘렸으면 질문 줄을 다 못 읽었으니 outcome 실험 필요와 그 까닭(reason)을 돌려준다.',
   '작업 문서에 `## 끝 기준`이 이미 있으면 작업 문서를 쓰지 않고 건너뜀으로 돌려준다.',
   `없으면 메인 폴더(\`git rev-parse --git-common-dir\`의 부모)의 \`docs/tasks/${id}.md\`에 나머지를 쓴다: 왜 하나 / 어디까지·하지 않을 것 / 이미 정한 것 / 참고할 파일 / 끝 기준.`,
   '맨 위 `## 사용자 원래 말` 절은 한 글자도 바꾸지 않는다. \'사용자가 정한 것\' 표시는 그 절에 있는 말에만 붙인다.',
   '작업 문서는 커밋하지 않는다. 만들기 담당은 `보기`로 메인 폴더의 문서를 읽는다.',
-  `허락 다섯(진짜 데이터를 지우거나 바꾸는 일, 이미 남이 쓰는 약속을 바꾸는 일, 배포·발송·게시, 진짜 돈이 움직이는 일, 지키는 장치를 끄거나 넓히는 일)이 나오면 \`node harness/backlog.mjs 허락 ${id} … --행동 삭제|약속변경|외부발행|결제|장치풀기\`로 묻고 허락으로 돌려준다. 그 작업은 멈춘다.`,
+  `허락 다섯(진짜 데이터를 지우거나 바꾸는 일, 이미 남이 쓰는 약속을 바꾸는 일, 배포·발송·게시, 진짜 돈이 움직이는 일, 지키는 장치를 끄거나 넓히는 일)이 나오면 \`node harness/backlog.mjs 허락 ${id} … --행동 삭제|약속변경|외부발행|결제|장치풀기\`로 묻고, \`보기\`를 다시 읽어 그 질문의 \`질문: … [대기] …\` 줄을 pendingQuestions에 넣어 허락으로 돌려준다. 그 작업은 멈춘다.`,
   `확인 셋(문서끼리 말이 달라 어느 쪽을 따를지 골라야 할 때, 실제 데이터·개인정보를 지우거나 남기거나 드러내는 방식을 정할 때, 새 의존성을 들이거나 폴더 구조·아키텍처를 바꿀 때)이 나오면 하나를 골라(추천) 작업 문서를 끝까지 쓰고 \`node harness/backlog.mjs 확인 ${id} … --까닭 문서충돌|실데이터|구조변경\`을 남긴다. 그 작업은 멈추지 않는다(썼음으로 돌려준다). 고른 것은 '이미 정한 것'에 기획 담당 결정으로 적는다.`,
   `그 밖의 결정은 스스로 정하고 \`node harness/backlog.mjs 기록 ${id} …\`에 무엇을 왜 정했는지 남긴다.`,
   '임시 실험 코드가 있어야 작업 문서를 쓸 수 있으면 쓰지 않고 실험 필요와 그 이유를 돌려준다. 물레방아 안에는 실험을 맡을 메인이 없다.',
@@ -202,21 +198,25 @@ const raisePrompt = (id, work, tool) => [
   '이 명령 하나만 적고 일감 목록의 다른 명령은 쓰지 않는다. 성공했는지와 명령의 출력을 돌려준다.',
 ].join('\n');
 
+// 본체 stopTask와 같은 제목·설명·이유로 남겨, 멈춤 훅·깨우기가 사본으로 돈 작업도 알아보게 한다. 단계는 이유 앞말에서 읽는다.
+const recordPrompt = (id, reason) => [
+  `작업 ${id}가 물레방아에서 멈췄다. \`node harness/backlog.mjs 기록 ${id} "<제목>" --설명 "<설명>" --이유 "물레방아가 멈춰 메인이 이어받게 하려고"\` 한 줄만 실행한다. 셸이 글자를 바꾸지 않게 따옴표를 맞춘다. 일감 목록의 다른 명령은 쓰지 않는다. 성공했는지와 명령의 출력을 돌려준다.`,
+  `제목: 물레방아 멈춤(${reason.match(/^(.+?) (단계|멈춤|실패|시간 초과)/)?.[1] ?? '기타'}): ${reason.split('\n')[0]}`,
+  `설명: ${reason}`,
+].join('\n');
 const isHigh = finding => finding.level === '높음';
 const blocksSpec = finding => finding.level !== '낮음';
-
 // 멈춘 작업은 던지지 않고 이유를 담아 넘긴다. 던지면 pipeline이 null로 만들어 이유가 사라진다.
 const stop = (task, reason) => ({ ...task, stopped: true, reason });
 const unlessStopped = stage => async task => (task.stopped ? task : stage(task));
 
-// 칸을 직접 읽어, 기획 담당이 null이면 여기서 던져 작업을 멈춘다.
-// 끝 기준까지 쓰고 허락으로 멈춘 작업을 답 없이 다시 돌리면 건너뜀이 나오므로, 대기 질문은 outcome과 따로 본다.
+// 칸을 직접 읽어, 기획 담당이 null이면 여기서 던져 작업을 멈춘다. 끝 기준까지 쓰고 허락으로 멈춘 작업을 답 없이 다시 돌리면 건너뜀이 나오므로, 장부를 못 읽으니 허락 멈춤은 outcome이 아니라 Q-N 바로 뒤 상태가 [대기]인 pendingQuestions 줄로 본다(제목 속 [대기]는 아니다).
 async function writeSpec(id) {
   const spec = await agent(specPrompt(id), { label: `기획 담당 ${id}`, phase: '할 일 적기', agentType: 'planner', ...stageModel('할일적기'), schema: SPEC });
   mergeModels(spec.단계모델 ?? spec.agents ?? spec.models);
-  const task = { id, spec };
-  if (spec.pendingQuestions.length) return stop(task, `할 일 적기 단계에서 멈춤(답을 기다리는 질문): ${spec.pendingQuestions.join(' / ')}`);
-  return SPEC_STOPS.includes(spec.outcome) ? stop(task, `할 일 적기 단계에서 멈춤(${spec.outcome}): ${spec.reason}`) : task;
+  const waiting = spec.pendingQuestions.filter(line => /^(질문: )?Q-\d+ \[대기\]/.test(line));
+  if (waiting.length) return stop({ id, spec }, `할 일 적기 단계에서 멈춤(답을 기다리는 질문): ${waiting.join(' / ')} ${spec.reason}`);
+  return spec.outcome === '실험 필요' ? stop({ id, spec }, `할 일 적기 단계에서 멈춤(실험 필요): ${spec.reason}`) : { id, spec };
 }
 
 async function checkSpec(task) {
@@ -237,16 +237,16 @@ async function crossReview(id, work, round) {
 
 const working = (task, built, resumed) => ({ ...task, worktree: built.worktree, worktreeBranch: built.worktreeBranch, branch: built.branch, commit: built.commit, fixes: 0, resumed });
 
-// 칸을 직접 읽어, 만들기 담당이 null이면 다른 단계처럼 여기서 던져 작업을 멈춘다.
+const noBuilt = task => stop(task, '만들기 단계에서 멈춤: 만들기 담당 결과가 없다'); // null이어도 던지지 않고 멈춤으로 돌려준다
 async function build(task) {
   if (task.spec.rejectedCommit) return resume(task);
   const built = await agent(buildPrompt(task.id), { label: `만들기 담당 ${task.id}`, phase: '만들기', agentType: 'implementer', isolation: 'worktree', ...stageModel('만들기', task.spec), schema: BUILT });
-  return working(task, built, false);
+  return built ? working(task, built, false) : noBuilt(task);
 }
 
 async function resume(task) {
   const built = await agent(resumePrompt(task.id, task.spec), { label: `만들기 담당 이어 고치기 ${task.id}`, phase: '만들기', agentType: 'implementer', ...stageModel('만들기', task.spec), schema: RESUMED });
-  return built.stopReason ? stop(task, `이어 고치기 멈춤: ${built.stopReason}`) : working(task, built, true);
+  return !built ? noBuilt(task) : built.stopReason ? stop(task, `이어 고치기 멈춤: ${built.stopReason}`) : working(task, built, true);
 }
 
 // 돌려보기 → (통과면) 번갈아 보기 → 실패나 높음이 있으면 고치고 다시. 고치기는 합쳐서 MAX_FIXES번까지.
@@ -259,11 +259,7 @@ async function inspect(work) {
     const highs = review.findings.filter(isHigh);
     const done = { ...work, check, tool: review.tool, highs, others: review.findings.filter(finding => !isHigh(finding)) };
     if (review.agentapiChanged) return stop(done, '다른 도구 검토 뒤 진짜 홈 agentapi가 바뀜: 고치지 않고 멈춘다. 사람이 본다');
-    if (check.passed && !highs.length) return done;
-    if (work.fixes === MAX_FIXES) {
-      log(`${id}: ${MAX_FIXES}번 고쳐도 돌려보기 실패나 높음이 남아 올리지 않고 진행중으로 둔다`);
-      return done;
-    }
+    if ((check.passed && !highs.length) || work.fixes === MAX_FIXES) return done;
     const fixed = await agent(fixPrompt(id, work, check, highs), { label: `고치기 ${id} ${work.fixes + 1}번째`, phase: '고치기', agentType: 'implementer', ...stageModel('고치기', work.spec), schema: FIXED });
     work = { ...work, commit: fixed.commit, fixes: work.fixes + 1 };
   }
@@ -274,25 +270,31 @@ async function raise(result) {
   const raising = ready
     ? await agent(raisePrompt(result.id, result, result.tool), { label: `올림 ${result.id}`, phase: '올림', agentType: 'implementer', ...stageModel('올림'), schema: RAISED })
     : { raised: false, output: '' };
+  const reason = ready ? `올림 단계에서 멈춤: ${raising.output}` : `고치기 단계에서 멈춤: ${MAX_FIXES}번 고쳐도 돌려보기 실패나 높음이 남아 올리지 않고 진행중으로 둔다`;
   return {
-    id: result.id, worktree: result.worktree, branches: [result.branch, result.worktreeBranch],
-    commit: result.commit, fixes: result.fixes, raised: raising.raised, raiseOutput: raising.output,
-    checkPassed: result.check.passed, checkFailures: result.check.failures,
+    id: result.id, worktree: result.worktree, branches: [result.branch, result.worktreeBranch], commit: result.commit, fixes: result.fixes,
+    raised: raising.raised, raiseOutput: raising.output, reason: raising.raised ? undefined : reason, checkPassed: result.check.passed, checkFailures: result.check.failures,
     highs: result.highs, others: result.others, resumed: result.resumed, spec: result.spec, specReview: result.specReview,
   };
+}
+// 기록 담당이 실패해도 삼키지 않고 결과의 이유에 남긴다.
+async function recordStop(result) {
+  if (result.raised) return result;
+  const reason = result.reason ?? '단계 agent가 건너뛰어지거나 죽어 결과가 없다';
+  const saved = await agent(recordPrompt(result.id, reason), { label: `멈춤 기록 ${result.id}`, phase: '멈춤 기록', agentType: 'implementer', ...stageModel('올림'), schema: RECORDED }).catch(error => ({ output: error.message }));
+  return saved?.recorded ? result : { ...result, reason: `${reason}\n멈춤 기록 실패: ${saved?.output ?? '결과 없음'}` };
 }
 
 // '/물레방아 T-28'처럼 부르면 args가 글자 한 줄로 올 수 있다(확인 못 함).
 const taskList = given => (typeof given === 'string' ? given.split(/[\s,]+/).filter(Boolean) : given);
 const rawTasks = isCfgObj ? (args.tasks ?? args.args) : args;
-const tasks = rawTasks
-  ? taskList(rawTasks)
-  : await (async () => {
-      const picked = await agent(pickPrompt(), { label: '작업 고르기', phase: '고르기', ...stageModel('고르기'), schema: PICKED });
-      mergeModels(picked?.단계모델 ?? picked?.agents ?? picked?.models);
-      return picked.tasks;
-    })();
+const pickTasks = async () => {
+  const picked = await agent(pickPrompt(), { label: '작업 고르기', phase: '고르기', ...stageModel('고르기'), schema: PICKED });
+  mergeModels(picked?.단계모델 ?? picked?.agents ?? picked?.models);
+  return picked.tasks;
+};
+const tasks = rawTasks ? taskList(rawTasks) : await pickTasks();
 log(`물레방아: ${tasks.join(', ')}`);
 // 단계 agent가 건너뛰어지거나 죽으면 pipeline은 그 작업을 null로 돌린다. 메인이 어느 작업이 멈췄는지 알게 번호를 남긴다.
 const results = await pipeline(tasks, writeSpec, ...[checkSpec, build, inspect, raise].map(unlessStopped));
-return results.map((result, index) => result ?? { id: tasks[index], stopped: true });
+return parallel(results.map((result, index) => () => recordStop(result ?? { id: tasks[index], stopped: true })));

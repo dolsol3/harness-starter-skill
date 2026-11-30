@@ -15,7 +15,7 @@ import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { enabled, modelOptions, trackedCall } from './mullebanga-model.mjs';
 import { sampleId, markQuality } from './mullebanga-stats.mjs';
-import { createWorktree, commitAll, snapshot, readCheckCommands, runChecks, findResumeBranch, branchExists, openBranch, inspectBranch } from './mullebanga-git.mjs';
+import { createWorktree, commitAll, snapshot, readCheckCommands, taskCheckCommands, runChecks, createCheckQueue, findResumeBranch, branchExists, openBranch, inspectBranch } from './mullebanga-git.mjs';
 import { schemas, rolePrompt, specPrompt, specReviewPrompt, buildPrompt, reviewPrompt, fixPrompt } from './mullebanga-prompts.mjs';
 import { reviewOther } from './mullebanga-review.mjs';
 import { Stop, halt, readConfig, stageOptions, fits, backlog, taskInfo, inProgress, askArgs, recordSpec, criteriaNumbers } from './mullebanga-steps.mjs';
@@ -25,7 +25,6 @@ const TASK_ID = /^[A-Za-z]+-\d+$/;
 const MAX_FIXES = 3;
 const READ_SECONDS = 900;
 const WRITE_SECONDS = 1800;
-const SPEC_STOPS = ['허락', '실험 필요'];
 const STEPS = {
   spec: { key: '할일적기', label: '할 일 적기' },
   specReview: { key: '맞춰보기', label: '맞춰보기' },
@@ -75,9 +74,11 @@ async function writeSpec(ctx, state) {
     const asked = backlog(ctx.root, ...askArgs(id, ask));
     if (!asked.ok) halt(`할 일 적기 단계에서 멈춤(일감 목록 ${ask.kind} 명령 실패): ${asked.err || asked.out}`);
   }
-  if (spec.pendingQuestions.length) halt(`할 일 적기 단계에서 멈춤(답을 기다리는 질문): ${spec.pendingQuestions.join(' / ')}`);
-  const waiting = spec.asks.some(ask => ask.kind === '허락');
-  if (waiting || SPEC_STOPS.includes(spec.outcome)) halt(`할 일 적기 단계에서 멈춤(${waiting ? '허락 대기' : spec.outcome}): ${spec.reason}`);
+  // 멈춤은 모델의 pendingQuestions·outcome 허락이 아니라 장부의 [대기] 줄로 본다. 모델이 확인중 줄을 넣거나 허락으로 돌려주면 확인 뒤에도 멈췄다.
+  const { waiting, error } = taskInfo(ctx.root, id);
+  if (error) halt(`할 일 적기 단계에서 멈춤(허락 질문을 확인하지 못함): ${error}`);
+  if (waiting.length) halt(`할 일 적기 단계에서 멈춤(허락 대기): ${waiting.join(' / ')} ${spec.reason}`);
+  if (spec.outcome === '실험 필요') halt(`할 일 적기 단계에서 멈춤(실험 필요): ${spec.reason}`);
   recordSpec(ctx.root, id, spec);
 }
 
@@ -97,26 +98,30 @@ function haltIfWaiting(ctx, id) {
   if (waiting.length) halt(`답을 기다리는 허락 질문이 있어 쓰기 전에 멈춤: ${waiting.join(' / ')}`);
 }
 
-const treeOf = worktree => {
+const snapshotOf = worktree => {
   const shot = snapshot(worktree);
-  return shot.ok ? shot.tree : halt(`작업 폴더 상태를 읽지 못했다: ${shot.reason}`);
+  return shot.ok ? shot : halt(`작업 폴더 상태를 읽지 못했다: ${shot.reason}`);
 };
 
 // 만들기·고치기: 도구가 작업 워크트리에 쓰고, 코드가 확인 명령을 돌린다. 통과했을 때만 커밋한다:
 // 실패한 내용을 먼저 커밋하면 검사기가 HEAD와 비교해 그 위반을 이미 있던 것으로 보고 고치지 않은 채 통과시킨다(Codex 재현).
 async function writeCode(ctx, state, step, prompt, schema) {
-  const before = treeOf(state.worktree);
+  const before = snapshotOf(state.worktree);
   const res = await callStep(ctx, state, step, { cwd: state.worktree, prompt, schema, write: true });
   const { summary } = must(res);
   state.writer = res.tool;
-  if (treeOf(state.worktree) === before) halt(`${step.label} 단계에서 멈춤: 커밋할 바뀐 파일이 없다`);
+  const after = snapshotOf(state.worktree);
+  const changed = after.tree !== before.tree;
+  if (!changed && (step !== STEPS.fix || !after.dirty)) halt(`${step.label} 단계에서 멈춤: 커밋할 바뀐 파일이 없다`);
+  // 앞 단계에서 검사 실패로 남은 변경은 새 수정이 없어도 재검사해 커밋할 수 있다.
   await checkAndCommit(ctx, state, step, `${state.id}: ${summary.split('\n')[0]}`);
+  if (!changed && !state.checkPassed) halt(`${step.label} 단계에서 멈춤: 새 변경이 없고 돌려보기도 실패했다: ${state.checkFailures}`);
 }
 
 // 확인 명령을 돌리고 통과했을 때만 message로 커밋한다. skipIfClean이면 통과한 뒤에도 바뀐 파일이 없을 때 state.commit(지금 HEAD)을 그대로 쓴다.
 // 확인 명령이 파일을 고칠 수 있어, 검사한 상태와 올릴 커밋이 같도록 커밋 여부는 통과한 뒤에 정한다.
 async function checkAndCommit(ctx, state, step, message, skipIfClean = false) {
-  const check = ctx.checks.length ? await runChecks(state.worktree, ctx.checks, { seconds: ctx.seconds, base: ctx.config.base, python: ctx.config.python }) : undefined;
+  const check = state.checks.length ? await runChecks(state.worktree, state.checks, { seconds: ctx.seconds, base: ctx.config.base, python: ctx.config.python, queue: ctx.checkQueue }) : undefined;
   if (check) Object.assign(state, { checkPassed: check.ok, checkFailures: check.ok ? '' : failureText(check), checkReports: check.ok ? check.reports : undefined });
   if (check?.timedOut) halt(`돌려보기 시간 초과: ${state.checkFailures}`);
   if (check && !check.ok) {
@@ -128,7 +133,7 @@ async function checkAndCommit(ctx, state, step, message, skipIfClean = false) {
     if (!committed.ok) halt(`${step.label} 단계에서 멈춤: ${committed.reason}`);
     state.commit = committed.commit;
   }
-  if (!check) halt('돌려보기 단계에서 멈춤: 돌릴 확인 명령이 없다(.claude/agents/implementer.md의 `- 확인 명령:` 줄)');
+  if (!check) halt('돌려보기 단계에서 멈춤: 돌릴 확인 명령이 없다(.claude/agents/implementer.md의 `- 확인 명령:` 줄과 작업 확인방법)');
 }
 
 // 멈춘 작업 이어 가기: 만들기 도구를 부르지 않고 지금 상태를 돌려본다. 앞서 한 일이 없으면 false(만들기를 처음처럼 부른다).
@@ -201,7 +206,7 @@ async function work(ctx, state) {
     else Object.assign(state, { highs: [], others: [], reviewTool: '' });
     if (enabled(ctx.config) && (!state.checkPassed || state.highs.length || state.reviewComplete)) await markQuality(sampleId(ctx.root, id), state.checkPassed && !state.highs.length);
     if (state.checkPassed && !state.highs.length) return raise(ctx, state);
-    if (state.fixes === MAX_FIXES) return log(id, `${MAX_FIXES}번 고쳐도 돌려보기 실패나 높음이 남아 올리지 않고 진행중으로 둔다`);
+    if (state.fixes === MAX_FIXES) return stopTask(ctx, state, `${MAX_FIXES}번 고쳐도 돌려보기 실패나 높음이 남아 올리지 않고 진행중으로 둔다`, '고치기');
     haltIfWaiting(ctx, id);
     state.fixes++;
     const check = { passed: state.checkPassed, failures: state.checkFailures };
@@ -218,22 +223,36 @@ const finish = state => ({
 });
 const stopped = (state, reason) => ({ ...finish(state), stopped: true, reason });
 
+function stopTask(ctx, state, reason, stage) {
+  const first = reason.split('\n')[0];
+  stage ??= first.match(/^([^:]*?) 단계/)?.[1] ?? '기타';
+  try {
+    const saved = backlog(ctx.root, '기록', state.id, `물레방아 멈춤(${stage}): ${first}`, '--설명', reason, '--이유', '물레방아가 멈춰 메인이 이어받게 하려고');
+    if (!saved.ok) throw new Error(saved.err || saved.out);
+  } catch (error) {
+    reason += `\n멈춤 기록 실패: ${error.message}`;
+  }
+  log(state.id, `멈춤: ${reason}`);
+  return stopped(state, reason);
+}
+
 async function runTask(ctx, id) {
   const state = { id };
   try {
     const info = taskInfo(ctx.root, id);
     if (info.error) halt(`일감 목록에서 읽지 못했다: ${info.error}`);
     if (info.status !== '진행중') halt(`진행중이 아니다(지금 ${info.status})`);
+    const saved = backlog(ctx.root, '기록', id, '물레방아 재개', '--설명', '물레방아가 작업 처리를 시작한다', '--이유', '이전 멈춤 기록을 현재 멈춤으로 보지 않게 하려고');
+    if (!saved.ok) halt(`재개 기록 실패: ${saved.err || saved.out}`);
     state.assignee = info.tool;
     state.task = { tool: info.tool, model: info.model, effort: info.effort };
+    state.checks = [...new Set([...ctx.checks, ...taskCheckCommands(info.check)])];
     // 반려 기록이 없고 ai/ 브랜치가 이미 있으면 할 일 적기와 맞춰보기는 앞서 통과했다(work는 둘 다 통과한 뒤에만 워크트리를 만든다). 반려는 할 일 적기 결과에서 반려 커밋을 받아야 해서 건너뛰지 못한다.
     state.resume = !info.rejected && branchExists(ctx.root, id);
-    await work(ctx, state);
-    return finish(state);
+    return await work(ctx, state) ?? finish(state);
   } catch (error) {
     const reason = error instanceof Stop ? error.message : `오류: ${error.message}`;
-    log(id, `멈춤: ${reason.split('\n')[0]}`);
-    return stopped(state, reason);
+    return stopTask(ctx, state, reason);
   }
 }
 
@@ -262,7 +281,7 @@ async function main() {
   const { tool, seconds, ids } = parseArguments(process.argv.slice(2));
   const config = readConfig(root);
   for (const role of ['planner', 'reviewer', 'implementer']) rolePrompt(root, role, '');
-  const ctx = { root, tool, seconds, config, checks: readCheckCommands(root) };
+  const ctx = { root, tool, seconds, config, checks: readCheckCommands(root), checkQueue: createCheckQueue(root) };
   const tasks = ids.length ? ids : pickTasks(ctx);
   // 동시상한이 설정에 없을 때만 1이다. 적힌 0은 그 도구로 돌리지 말라는 뜻으로 지킨다.
   const limit = barred(config, tool) ? 1 : config.limits[tool] ?? 1;

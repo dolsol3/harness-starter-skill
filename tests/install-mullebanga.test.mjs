@@ -12,7 +12,7 @@ const templates = fileURLToPath(new URL('../templates/harness/', import.meta.url
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-home-'));
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 const env = { ...process.env, HOME: home, USERPROFILE: home };
-const FILES = ['mullebanga', 'mullebanga-call', 'mullebanga-git', 'mullebanga-prompts', 'mullebanga-review', 'mullebanga-steps', 'mullebanga-model', 'mullebanga-policy', 'mullebanga-stats', 'mullebanga-direct'].map(name => `harness/${name}.mjs`);
+const FILES = ['mullebanga', 'mullebanga-call', 'mullebanga-git', 'mullebanga-prompts', 'mullebanga-review', 'mullebanga-steps', 'mullebanga-model', 'mullebanga-policy', 'mullebanga-stats', 'mullebanga-direct', 'mullebanga-next'].map(name => `harness/${name}.mjs`);
 const WORKTREES = '.claude/worktrees/';
 const EXCLUDE = '.git/info/exclude';
 
@@ -55,7 +55,7 @@ test('a second --apply leaves the files as they are and the exclude line appears
 test('a changed file is skipped without --upgrade and replaced with it; an old exclude gets the line back and keeps the user line', t => {
   const dir = repo(t);
   install(dir, '--apply');
-  const changed = 'harness/mullebanga-call.mjs';
+  const changed = 'harness/mullebanga-next.mjs';
   fs.writeFileSync(path.join(dir, changed), '// 내가 고침\n');
   assert.match(install(dir, '--apply'), new RegExp(`\\[건너뜀\\] ${changed}`));
   assert.equal(read(dir, changed), '// 내가 고침\n');

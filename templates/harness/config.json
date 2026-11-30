@@ -1,5 +1,6 @@
 {
   "kinds": {},
+  "확인명령동시상한": null,
   "maxCommitLines": 400,
   "maxCommitFiles": 15,
   "ignore": [

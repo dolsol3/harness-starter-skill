@@ -20,7 +20,7 @@ export const stoppedAt = (result, ...words) => {
 export const calledStages = calls => calls.filter(call => call.ph === 'start').map(call => `${call.id}:${call.stage}:${call.tool}`);
 
 // tools[i]가 T-(i+1)의 맡길곳이다. bareSpec이면 문서에 끝 기준이 없다. checkLine이 null이면 implementer.md에 확인 명령 줄이 없다.
-export function setup(t, { tools = ['codex'], bareSpec = false, checkLine = '- 확인 명령: `node ci.mjs 바뀐 파일들`', limits = { claude: 5, codex: 5, gemini: 5 } } = {}) {
+export function setup(t, { tools = ['codex'], bareSpec = false, checkLine = '- 확인 명령: `node ci.mjs 바뀐 파일들`', taskCheck = '시험', limits = { claude: 5, codex: 5, gemini: 5 } } = {}) {
   const dir = fs.realpathSync(repo(t));
   const aux = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-run-aux-')));
   t.after(() => fs.rmSync(aux, { recursive: true, force: true }));
@@ -50,9 +50,11 @@ export function setup(t, { tools = ['codex'], bareSpec = false, checkLine = '- �
     config.단계모델.번갈아보기 = { 모델: 'opus', 깊이: 'high', 검토도구: 'codex', 폴백도구: 'gemini', 폴백모델: 'gemini-4-argon-high' };
   });
   tools.forEach((tool, i) => {
-    ok(dir, '추가', `작업 ${i + 1}`, '--고칠곳', 'src', '--확인방법', '시험');
+    ok(dir, '추가', `작업 ${i + 1}`, '--고칠곳', 'src', '--확인방법', taskCheck || '시험');
     ok(dir, '시작', `T-${i + 1}`, '--맡길곳', tool);
   });
+  // 확인방법이 없던 작업은 시작 뒤 빈 칸으로 만들어 기존 영역 검사만 확인한다.
+  if (!taskCheck) rewrite(dir, book => book.작업.forEach(task => { task.확인방법 = ''; }));
   const bin = path.join(aux, 'bin');
   fs.mkdirSync(bin);
   for (const name of ['codex', 'agy', 'claude']) writeFakeTool(bin, name, fakeTool);

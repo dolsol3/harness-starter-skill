@@ -134,7 +134,7 @@ test('작업별 --모델·--깊이는 만들기·고치기에서만 단계 기�
   s.ledger('추가', '작업별 모델 시험', '--고칠곳', 'src', '--확인방법', '시험', '--모델', 'gpt-6.1-terra', '--깊이', 'low');
   s.ledger('시작', 'T-2', '--맡길곳', 'codex');
   fs.copyFileSync(`${s.dir}/docs/tasks/T-1.md`, `${s.dir}/docs/tasks/T-2.md`);
-  assert.deepEqual(taskInfo(s.dir, 'T-2'), { status: '진행중', tool: 'codex', model: 'gpt-6.1-terra', effort: 'low', waiting: [], rejected: false });
+  assert.deepEqual(taskInfo(s.dir, 'T-2'), { status: '진행중', tool: 'codex', model: 'gpt-6.1-terra', effort: 'low', check: '시험', waiting: [], rejected: false });
   s.scenario({ 'T-2': { review: [{ payload: { findings: [{ level: '높음', text: '한 번 고치기' }] } }, { payload: { findings: [] } }] } });
   const result = await s.run(['--도구', 'codex', 'T-2']);
   assert.equal(result.json[0].raised, true, result.stdout + result.stderr);

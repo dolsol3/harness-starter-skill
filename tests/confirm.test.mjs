@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { repo, ok, refused, rewrite } from './helpers.mjs';
+import { repo, ok, refused, rewrite, fileLinkSkip, tempDir } from './helpers.mjs';
 
 // 명령 인자. change로 칸을 바꾸고, 값이 null인 칸은 아예 적지 않는다.
 const args = (name, task, title, base, change = {}) => [
@@ -213,4 +213,29 @@ test('wrong 허락, 확인, 기록 and old 질문 calls are refused and leave th
   assert.match(refused(dir, ...ask({ 행동: '정하기' })), /질문 거절: --행동은 삭제, 약속변경, 외부발행, 결제, 장치풀기, 설계확인 중 하나다. 이 여섯에 들지 않으면 AI가 정하고 기록으로/);
   assert.match(refused(dir, ...ask({ 까닭: '문서충돌' })), /질문 거절: --까닭은 --행동 설계확인일 때만 적는다/);
   assert.equal(ledgerOf(dir).질문.length, 0);
+});
+
+test('--그림 stores a project-relative path per choice and refuses anything unsafe', { skip: fileLinkSkip }, t => {
+  const dir = twoTasks(t);
+  fs.mkdirSync(path.join(dir, 'shots'));
+  fs.writeFileSync(path.join(dir, 'shots/a.PNG'), 'x');
+  fs.writeFileSync(path.join(dir, 'shots/b.svg'), '<svg/>');
+  const outside = tempDir(t, 'out-');
+  fs.writeFileSync(path.join(outside, 'o.png'), 'x');
+  fs.symlinkSync(path.join(outside, 'o.png'), path.join(dir, 'shots/link.png'));
+  fs.symlinkSync('b.svg', path.join(dir, 'shots/disguised.png'));
+  fs.symlinkSync(path.join(dir, 'shots/a.PNG'), path.join(outside, 'back.png'));
+  fs.symlinkSync(path.join(outside, 'back.png'), path.join(dir, 'shots/viaout.png'));
+  ok(dir, ...permit('T-1', { 그림: '지운다=shots/a.PNG' }));
+  ok(dir, ...confirm('T-1', { 그림: '둔다=./shots/../shots/a.PNG|지운다=shots/a.PNG' }));
+  ok(dir, ...permit('T-1', { 그림: '지운다=shots/viaout.png' }));
+  const [first, second, third] = ledgerOf(dir).질문;
+  assert.deepEqual(first.보기, [{ 이름: '지운다', 결과: '열이 사라진다', 그림: 'shots/a.PNG' }, { 이름: '둔다', 결과: '그대로 남는다' }]);
+  assert.equal(second.보기[0].그림, 'shots/a.PNG');
+  assert.equal(third.보기[0].그림, 'shots/a.PNG');
+  for (const bad of ['없다=shots/a.PNG', '지운다=shots/none.png', '지운다=../x.png', `지운다=${path.join(outside, 'o.png')}`, '지운다=shots/link.png', '지운다=shots/b.svg', '지운다=shots/disguised.png', '지운다', '지운다=shots/a.PNG|지운다=shots/a.PNG']) {
+    refused(dir, ...permit('T-1', { 그림: bad }));
+  }
+  assert.match(refused(dir, ...confirm('T-1', { 그림: '지운다=shots/b.svg' })), /확인 거절:/);
+  assert.equal(ledgerOf(dir).질문.length, 3);
 });

@@ -41,6 +41,7 @@ async function run({ args, picked = ['T-1'], pickExtra = {}, checks = [], review
     '다른 도구 검토': () => ({ tool: 'codex', findings: [] }),
     '고치기': () => ({ commit: `c${calls.length}` }),
     '올림': () => ({ raised: true, output: '올림: ok' }),
+    '멈춤 기록': () => ({ recorded: true, output: '기록: ok' }),
   };
   const agent = async (prompt, opts) => {
     calls.push({ prompt, ...opts });
@@ -57,23 +58,12 @@ test('local copy .claude/workflows/mullebanga.js is byte-for-byte identical to t
 test('meta.phases titles and all 10 agent labels use easy Korean stage names and role titles', async () => {
   assert.deepEqual(
     meta.phases.map(entry => entry.title),
-    ['고르기', '할 일 적기', '맞춰보기', '만들기', '돌려보기', '번갈아 보기', '고치기', '올림'],
+    ['고르기', '할 일 적기', '맞춰보기', '만들기', '돌려보기', '번갈아 보기', '고치기', '올림', '멈춤 기록'],
   );
   const { calls } = await run({ checks: [{ passed: false, failures: 'fail' }] });
   const resumed = await run({ args: ['T-1'], spec: { rejectedCommit: 'abc1234', rejectedReason: 'fix' } });
   const labels = [...calls, ...resumed.calls].map(call => call.label);
-  for (const expected of [
-    '작업 고르기',
-    '기획 담당 T-1',
-    '살피기 담당 맞춰보기 T-1',
-    '만들기 담당 T-1',
-    '만들기 담당 이어 고치기 T-1',
-    '돌려보기 T-1 1번째',
-    '살피기 담당 T-1 1번째',
-    '다른 도구 검토 T-1 1번째',
-    '고치기 T-1 1번째',
-    '올림 T-1',
-  ]) {
+  for (const expected of ['작업 고르기', '기획 담당 T-1', '살피기 담당 맞춰보기 T-1', '만들기 담당 T-1', '만들기 담당 이어 고치기 T-1', '돌려보기 T-1 1번째', '살피기 담당 T-1 1번째', '다른 도구 검토 T-1 1번째', '고치기 T-1 1번째', '올림 T-1']) {
     assert.ok(labels.includes(expected), `missing label: ${expected}`);
   }
 });
@@ -177,14 +167,17 @@ test('단계모델 overrides work via args, 작업 고르기, and 기획 담당 
   assert.deepEqual(mergedModel('만들기 담당 이어 고치기'), { model: 'haiku', effort: 'medium' });
   assert.deepEqual(mergedModel('돌려보기'), { model: 'opus', effort: 'low' });
   assert.deepEqual(mergedModel('살피기 담당 T-1'), { model: 'sonnet', effort: 'low' });
-
-  const { calls: fromTask } = await run({ args: ['T-1'], checks: [{ passed: false, failures: 'fail' }], spec: { taskModel: 'opus', taskEffort: 'high' } });
+  const { calls: fromTask } = await run({ args: ['T-1'], checks: [{ passed: false, failures: 'fail' }], spec: { taskTool: 'claude', taskModel: 'opus', taskEffort: 'high' } });
   const taskPicked = prefix => ({ model: fromTask.find(c => c.label.startsWith(prefix)).model, effort: fromTask.find(c => c.label.startsWith(prefix)).effort });
   assert.deepEqual(taskPicked('만들기 담당 T-1'), { model: 'opus', effort: 'high' });
   assert.deepEqual(taskPicked('고치기'), { model: 'opus', effort: 'high' });
   assert.deepEqual(taskPicked('살피기 담당 맞춰보기'), { model: 'opus', effort: 'medium' });
   const { calls: fromResumedTask } = await run({ args: ['T-1'], spec: { rejectedCommit: 'abc1234', rejectedReason: 'fix', taskModel: 'haiku', taskEffort: 'low' } });
   assert.deepEqual({ model: fromResumedTask.find(c => c.label.startsWith('만들기 담당 이어 고치기')).model, effort: fromResumedTask.find(c => c.label.startsWith('만들기 담당 이어 고치기')).effort }, { model: 'haiku', effort: 'low' });
+  const { calls: fromCodexTask } = await run({ args: ['T-1'], checks: [{ passed: false, failures: 'fail' }], spec: { taskTool: 'codex', taskModel: 'gpt-6.1-sol', taskEffort: 'medium' } });
+  const { calls: fromNoTask } = await run({ args: ['T-1'], checks: [{ passed: false, failures: 'fail' }] });
+  const modelOf = (calls, prefix) => calls.find(c => c.label.startsWith(prefix)).model;
+  for (const prefix of ['만들기 담당 T-1', '고치기']) { assert.equal(modelOf(fromCodexTask, prefix), modelOf(fromNoTask, prefix)); assert.notEqual(modelOf(fromCodexTask, prefix), 'gpt-6.1-sol'); }
 });
 
 test('otherReviewPrompt reads 일감목록.동시상한 and 단계모델.번갈아보기, invokes codex with model and effort, and falls back to codex gpt-6.1-sol on quota/rate-limit or failure', async () => {
@@ -206,6 +199,14 @@ test('otherReviewPrompt picks the first of 검토도구, 폴백도구 that is no
   assert.match(prompt, /고를 도구가 없으면 아무것도 부르지 않고 tool을 빈 문자열.*다른 도구 검토 없음/);
   assert.match(prompt, /`폴백도구`가 작성 도구가 아니고 `동시상한`에 있으며 이 컴퓨터에서 실행할 수 있을 때만.*다음 후보.*이미 폴백이었으면 폴백 없이/);
   assert.doesNotMatch(prompt, /기본 검토도구\(`codex`\)를 우선 고르고|작성 도구 `claude` 말고/);
+});
+
+test('고치기 상한으로 올리지 못한 작업은 올림 모델로 멈춤 기록 한 번만 남기고, 기록 실패가 이유에 붙지 않는다', async () => {
+  const fail = { passed: false, failures: 'x' };
+  const { calls, result } = await run({ args: { tasks: ['T-1'], 단계모델: { 올림: { 모델: 'haiku', 추론: 'low' } } }, checks: [fail, fail, fail, fail] });
+  const records = calls.filter(call => call.phase === '멈춤 기록');
+  assert.deepEqual(records.map(call => [call.prompt.match(/^제목: 물레방아 멈춤\((.+?)\):/m)?.[1], call.model, call.effort]), [['고치기', 'haiku', 'low']]);
+  assert.deepEqual([result[0].raised, /멈춤 기록 실패/.test(result[0].reason)], [false, false]);
 });
 
 test('every answer-shape property key passed to agent() matches the API pattern, nested ones included', async () => {

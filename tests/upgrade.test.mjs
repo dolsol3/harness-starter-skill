@@ -82,6 +82,7 @@ test('--upgrade replaces old $(git rev-parse --show-toplevel) commands in .codex
   const userHook = { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo 내 훅' }] };
   const oldCodex = {
     hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: 'node harness/stop.mjs' }] }],
       PostToolUse: [{ matcher: 'apply_patch|Edit|Write', hooks: [{ type: 'command', command: oldCheck }] }],
       PreToolUse: [userHook, { matcher: 'apply_patch|Bash', hooks: [{ type: 'command', command: oldGuard }] }],
     },
